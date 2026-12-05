@@ -282,10 +282,10 @@ Check the readiness line of a run before choosing the threshold.
 a commit and `version` to a mcpscore release:
 
 ```yaml
-- uses: mcp-box/mcpscore-action@<commit-sha>  # v1.3.0
+- uses: mcp-box/mcpscore-action@<commit-sha>  # v1.4.0
   with:
     target: https://your-server.example/mcp
-    version: "1.12.0"
+    version: "1.35.0"
     min-score: 80
 ```
 
@@ -299,7 +299,7 @@ a commit and `version` to a mcpscore release:
 | `fail-on`       | no gate                | Fail the job when any failed rule counted in the score is at or above this severity: `critical`, `high`, `medium` or `low`. Needs mcpscore 1.35.0 or later. Do not also pass `--fail-on` through `args` |
 | `comment`       | `true`                 | Post or update the report comment on the pull request                                                                                                                                                |
 | `args`          | —                      | Extra arguments passed to the mcpscore CLI, split on whitespace. Write each as one token, for example `--header=X-Api-Key:$KEY`                                                                      |
-| `version`       | latest                 | mcpscore release to run, for example `1.12.0`                                                                                                                                                        |
+| `version`       | latest                 | mcpscore release to run, for example `1.35.0`                                                                                                                                                        |
 | `report-path`   | `mcpscore-report.json` | Where the JSON report is written                                                                                                                                                                     |
 | `sarif-path`    | off                    | Also write the failed rules as SARIF 2.1.0 here, for `github/codeql-action/upload-sarif`. Needs mcpscore 1.14.0 or later. Its own file, not `report-path`; do not also pass `--sarif` through `args` |
 | `junit-path`    | off                    | Also write the audit as JUnit XML here, one test case per rule. Needs mcpscore 1.35.0 or later. Its own file, not `report-path` or `sarif-path`; do not also pass `--junit` through `args`             |
@@ -393,7 +393,7 @@ keeps them informative.
 
 ## Releases
 
-`@v1` moves to every 1.x release; `@v1.3.0` pins one. What changed in each
+`@v1` moves to every 1.x release; `@v1.4.0` pins one. What changed in each
 is in the [changelog](CHANGELOG.md), and the full guide with the same
 examples lives at [docs.mcpscore.dev/github-action](https://docs.mcpscore.dev/github-action).
 
