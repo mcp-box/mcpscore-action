@@ -5,9 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Users reference the action by its floating major tag (`@v1`), which every
-release in the 1.x line moves; `@v1.3.0` pins one release.
+release in the 1.x line moves; `@v1.4.0` pins one release.
 
 ## [Unreleased]
+
+## [1.4.0] - 2026-12-05
 
 ### Added
 
@@ -26,6 +28,10 @@ release in the 1.x line moves; `@v1.3.0` pins one release.
 Both inputs need mcpscore 1.35.0 or later, which the default `version`
 (latest) satisfies; an older `version` fails the job with a message naming
 the input and the release it needs.
+
+### Changed
+
+- The action installs uv with `astral-sh/setup-uv` v10.4.0 (was v10.2.0).
 
 ## [1.3.0] - 2026-10-17
 
@@ -120,7 +126,8 @@ the input and the release it needs.
   that updates in place, expose every score as a step output, and write the
   JSON report to the run.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore-action/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore-action/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/mcp-box/mcpscore-action/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/mcp-box/mcpscore-action/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/mcp-box/mcpscore-action/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/mcp-box/mcpscore-action/compare/v1.1.0...v1.1.1
