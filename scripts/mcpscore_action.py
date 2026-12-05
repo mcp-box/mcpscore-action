@@ -233,7 +233,7 @@ def _failed_rules_section(report: dict) -> str:
 
 
 def _blocking_lines(report: dict) -> list[str]:
-    """Markdown lines listing the report's ``blocking_failures`` (HIGH and CRITICAL), or none.
+    """Markdown lines listing the report's ``blocking_failures`` (counted HIGH and CRITICAL failures), or none.
 
     Placed above the score breakdown so a reader sees them before the number.
     Reports from engines before 1.35.0 have no such field.

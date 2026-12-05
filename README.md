@@ -47,8 +47,10 @@ the audit is deterministic, so the same server scores the same on every run.
 - **The same report in the job summary**, which needs no token at all.
 - **The JSON report** written to `report-path`, ready to upload as an
   artifact or diff between runs.
-- **Blocking failures first:** the comment lists every failed HIGH or
-  CRITICAL rule above the score breakdown (mcpscore 1.35.0 or later).
+- **Blocking failures first:** the comment lists the failed HIGH and
+  CRITICAL rules that count toward the score above the score breakdown
+  (mcpscore 1.35.0 or later). A failed readiness rule the score does not
+  count, as on a legacy server, stays in the list of failed checks only.
 - **Optionally, the findings as SARIF** at `sarif-path`, for GitHub code
   scanning: [send findings to code scanning](#send-findings-to-code-scanning).
 - **Optionally, every rule as a JUnit test case** at `junit-path`:
