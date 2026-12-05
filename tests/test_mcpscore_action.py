@@ -745,14 +745,15 @@ class TestFailOn:
 
     def test_exit_3_names_the_rules_at_or_above_the_threshold(self):
         assert action.cli_gate_failures(make_failing_report(), 3, "high") == [
-            "fail-on high: failed rule(s) crit_rule, high_rule, readiness_rule"
+            "mcpscore --fail-on high: 3 failed rules at or above HIGH: crit_rule, high_rule, readiness_rule"
         ]
 
     def test_a_partial_audit_is_named_in_the_failure(self):
         (reason,) = action.cli_gate_failures(make_failing_report(partial=True), 3, "critical")
 
         assert reason == (
-            "fail-on critical: failed rule(s) crit_rule (partial audit: only the checks that ran were judged)"
+            "mcpscore --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule "
+            "(partial audit: only the checks that ran were judged)"
         )
 
     def test_both_gates_report_when_both_tripped(self):
@@ -760,9 +761,42 @@ class TestFailOn:
         report["config"] = {"gate": {"fail_on": "CRITICAL", "failed": ["crit_rule"]}}
 
         assert action.cli_gate_failures(report, 3, "high") == [
-            "fail-on high: failed rule(s) crit_rule, high_rule, readiness_rule",
+            "mcpscore --fail-on high: 3 failed rules at or above HIGH: crit_rule, high_rule, readiness_rule",
             "mcpscore [gate] fail_on = CRITICAL: failed rule(s) crit_rule",
         ]
+
+    def test_the_engine_line_names_rules_the_redacted_report_hides(self):
+        # A credential equal to "CRITICAL" is redacted from the report, severities included;
+        # the CLI judged its gate on the unredacted results and logged the rules to stderr.
+        report = make_failing_report()
+        for result in report["results"]:
+            if result["severity"] == "CRITICAL":
+                result["severity"] = "[redacted]"
+        stderr = (
+            "Audit finished. Final score: 1/9\n"
+            "Gate failed — --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule\n"
+        )
+
+        assert action.cli_gate_failures(report, 3, "critical", stderr) == [
+            "mcpscore --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule"
+        ]
+
+    def test_the_engine_line_is_preferred_and_keeps_its_partial_note(self):
+        stderr = (
+            "Gate failed — --fail-on high: 1 failed rule at or above HIGH: high_rule "
+            "(partial audit: only the checks that ran were judged)\n"
+            'Gate failed — [gate] fail_on = "high": 1 failed rule at or above HIGH: high_rule\n'
+        )
+
+        assert action.cli_gate_failures(make_failing_report(), 3, "high", stderr)[0] == (
+            "mcpscore --fail-on high: 1 failed rule at or above HIGH: high_rule "
+            "(partial audit: only the checks that ran were judged)"
+        )
+
+    def test_another_gates_line_is_not_taken_for_fail_on(self):
+        stderr = "Gate failed — --fail-under 90: score 1/9 (11%) is below the required 90%\n"
+
+        assert action.engine_gate_lines(stderr, "--fail-on high:") == []
 
     def test_exit_3_with_nothing_at_the_threshold_falls_back_to_args(self):
         # The CLI exited 3 for another reason, such as a --fail-under in `args`.
@@ -779,7 +813,7 @@ class TestFailOn:
 
         assert code == 1
         assert (tmp_path / "report.json").exists()
-        assert "::error::fail-on critical: failed rule(s) crit_rule" in printed
+        assert "::error::mcpscore --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule" in printed
 
     def test_an_engine_without_the_flag_names_the_version_needed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         stderr = "usage: mcpscore [-h] ...\nmcpscore: error: unrecognized arguments: --fail-on=high\n"

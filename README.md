@@ -151,7 +151,7 @@ It accepts `critical`, `high`, `medium` or `low`, and works with or without
 ```
 
 ```text
-::error::fail-on high: failed rule(s) security_origin_validation
+::error::mcpscore --fail-on high: 1 failed rule at or above HIGH: security_origin_validation
 ```
 
 It judges the rules the score counts: a readiness rule only when the server's
@@ -320,7 +320,7 @@ a commit and `version` to a mcpscore release:
 |-----------------------------------------------------------|---------------------------------------------------------------------------------------|-------------------|
 | Score under `min-score` or `min-readiness`                | `::error::score 70/91 (77%) is below the required 80%`                                | Yes               |
 | `min-score` set and the audit was partial                 | `::error::min-score 80: this was a partial audit; …`                                  | Yes               |
-| `fail-on` tripped (CLI exit 3)                            | `::error::fail-on high: failed rule(s) …`                                             | Yes               |
+| `fail-on` tripped (CLI exit 3)                            | `::error::mcpscore --fail-on high: 1 failed rule at or above HIGH: …`                 | Yes               |
 | A configured `[gate]` tripped (CLI exit 3)                | `::error::mcpscore [gate] fail_on = HIGH: failed rule(s) …`                           | Yes               |
 | A gate passed through `args` not met (CLI exit 3)         | ``::error::mcpscore exited 3: a --fail-under or --fail-on gate passed through `args` was not met`` | Yes |
 | A `--smoke` check failed (CLI exit 4)                     | `::error::mcpscore --smoke: failed check(s) …`                                        | Yes               |

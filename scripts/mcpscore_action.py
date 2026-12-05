@@ -330,15 +330,46 @@ def build_report_markdown(report: dict) -> str:
 CLI_GATE_EXIT_CODES = (3, 4)
 
 
-def cli_gate_failures(report: dict, code: int, fail_on: str = "") -> list[str]:
-    """Explain a CLI gate exit (3 or 4) from the report, so the job's error names the rules."""
+GATE_FAILED_PREFIX = "Gate failed — "
+"""How the CLI starts each failed-gate line it logs to stderr."""
+
+
+def engine_gate_lines(stderr: str, label: str) -> list[str]:
+    """The CLI's own failed-gate lines that begin with *label*, as logged to stderr.
+
+    The CLI judges its severity gates on the audit's results, and logs these
+    lines unredacted; the JSON report has supplied credentials redacted, and a
+    credential can equal a severity name, which hides those rules from it.
+    """
+    lines = []
+    for line in stderr.splitlines():
+        _, marker, failure = line.partition(GATE_FAILED_PREFIX)
+        if marker and failure.startswith(label):
+            lines.append(failure.strip())
+    return lines
+
+
+def cli_gate_failures(report: dict, code: int, fail_on: str = "", stderr: str = "") -> list[str]:
+    """Explain a CLI gate exit (3 or 4) so the job's error names the rules.
+
+    ``fail-on`` takes the CLI's own gate line from *stderr*, and rebuilds it
+    from the report only when that line is missing.
+    """
     if code == 3:
         reasons = []
         if fail_on:
+            label = f"--fail-on {fail_on.lower()}"
+            engine = engine_gate_lines(stderr, f"{label}:")
             failed = failed_at_or_above(report, fail_on)
-            if failed:
+            if engine:
+                reasons.extend(f"mcpscore {line}" for line in engine)
+            elif failed:
                 partial = " (partial audit: only the checks that ran were judged)" if report.get("partial") else ""
-                reasons.append(f"fail-on {fail_on.lower()}: failed rule(s) {', '.join(failed)}{partial}")
+                plural = "s" if len(failed) != 1 else ""
+                reasons.append(
+                    f"mcpscore {label}: {len(failed)} failed rule{plural} at or above {fail_on.upper()}: "
+                    f"{', '.join(failed)}{partial}"
+                )
         gate = (report.get("config") or {}).get("gate") or {}
         failed_ids = gate.get("failed") or []
         if failed_ids:
@@ -537,7 +568,9 @@ def main() -> int:
     pct = percentage(report["score"], report["max_score"])
     print(f"mcpscore: {report['score']}/{report['max_score']} ({pct}%), era {report.get('spec', {}).get('era')}")
 
-    failures = evaluate_gate(report, env("min-score"), env("min-readiness")) + cli_gate_failures(report, code, fail_on)
+    failures = evaluate_gate(report, env("min-score"), env("min-readiness")) + cli_gate_failures(
+        report, code, fail_on, stderr
+    )
     for reason in failures:
         print(f"::error::{reason}")
     return 1 if failures else 0

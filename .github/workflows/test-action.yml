@@ -161,6 +161,6 @@ jobs:
           assert os.environ["OUTCOME"] == expected, (os.environ["OUTCOME"], sorted(failed))
           cases = ET.parse("mcpscore.xml").getroot().iter("testcase")
           in_xml = {c.get("name") for c in cases if c.find("failure") is not None}
-          assert failed <= in_xml, (sorted(failed - in_xml))
-          print(f"gate {expected}; {len(in_xml)} failed test cases cover the {len(failed)} counted failures")
+          assert in_xml == failed, (sorted(failed - in_xml), sorted(in_xml - failed))
+          print(f"gate {expected}; the XML's {len(in_xml)} failed test cases are the report's counted failures")
           PY
