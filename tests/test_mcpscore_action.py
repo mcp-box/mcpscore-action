@@ -238,7 +238,7 @@ class TestConfiguredRuns:
 
     def test_cli_gate_exit_3_without_a_config_gate_blames_args(self):
         assert action.cli_gate_failures(make_report(), 3) == [
-            "mcpscore exited 3: a --fail-under gate passed through `args` was not met"
+            "mcpscore exited 3: a --fail-under or --fail-on gate passed through `args` was not met"
         ]
 
     def test_cli_gate_exit_4_lists_failed_smoke_checks(self):
@@ -359,7 +359,7 @@ class TestSarifPath:
 
         monkeypatch.setattr(action, "run_audit", fake_run_audit)
         assert action.main() == 0
-        assert calls == [("https://server.example/mcp", "", [], "findings.sarif")]
+        assert calls == [("https://server.example/mcp", "", [], "findings.sarif", "", "")]
 
     def test_stdout_is_refused_as_a_sarif_path(self, monkeypatch: pytest.MonkeyPatch):
         printed: list[str] = []
@@ -409,7 +409,7 @@ class TestSarifPath:
 
         monkeypatch.setattr(action, "run_audit", fake_run_audit)
         assert action.main() == 0
-        assert calls == [("https://server.example/mcp", "", ["--sarif=x.sarif"], "")]
+        assert calls == [("https://server.example/mcp", "", ["--sarif=x.sarif"], "", "", "")]
 
     @pytest.mark.parametrize("alias", ["out/report.json", "./out/report.json", "out/../out/report.json"])
     def test_sarif_path_may_not_alias_report_path(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, alias: str):
@@ -641,3 +641,322 @@ def test_publisher_html_cannot_close_the_details_wrapper(field, payload):
     assert outside.count("<details>") == 1
     assert outside.count("</details>") == 1
     assert "<script>" not in outside
+
+
+def _main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, audit=None, **inputs: str) -> tuple[int, list[str], list]:
+    """Run main() with the given inputs and a stubbed CLI; returns (exit, printed lines, run_audit calls)."""
+    printed: list[str] = []
+    calls: list[tuple] = []
+    for name in ("SARIF_PATH", "JUNIT_PATH", "FAIL_ON", "ARGS", "VERSION", "MIN_SCORE", "MIN_READINESS"):
+        monkeypatch.delenv(f"INPUT_{name}", raising=False)
+    monkeypatch.setenv("INPUT_TARGET", "https://server.example/mcp")
+    monkeypatch.setenv("INPUT_REPORT_PATH", str(tmp_path / "report.json"))
+    monkeypatch.setenv("INPUT_COMMENT", "false")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    for name, value in inputs.items():
+        monkeypatch.setenv(f"INPUT_{name.upper()}", value)
+
+    def fake_run_audit(*args):
+        calls.append(args)
+        return audit(*args) if audit else (0, json.dumps(make_report()), "")
+
+    monkeypatch.setattr(action, "run_audit", fake_run_audit)
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(str(x) for x in a)))
+    return action.main(), printed, calls
+
+
+def make_failing_report(partial: bool = False, counted: bool = True) -> dict:
+    """A report with one failed rule per severity, and a failed HIGH readiness rule."""
+    report = make_report()
+    report["partial"] = partial
+    report["results"] = [
+        {"rule_id": "crit_rule", "severity": "CRITICAL", "passed": False},
+        {"rule_id": "high_rule", "severity": "HIGH", "passed": False},
+        {"rule_id": "high_pass", "severity": "HIGH", "passed": True},
+        {"rule_id": "medium_rule", "severity": "MEDIUM", "passed": False},
+        {"rule_id": "low_rule", "severity": "LOW", "passed": False},
+    ]
+    report["readiness"] = {
+        "score": 1,
+        "max_score": 3,
+        "counted_in_main": counted,
+        "results": [{"rule_id": "readiness_rule", "severity": "HIGH", "passed": False}],
+    }
+    return report
+
+
+class TestFailOn:
+    """`fail-on` passes `--fail-on <severity>` to the CLI, which exits 3 when a counted rule fails at or above it."""
+
+    def test_the_flag_is_bound_to_its_value(self):
+        assert action.input_flags(fail_on="high") == ["--fail-on=high"]
+
+    def test_no_flag_by_default(self):
+        assert action.input_flags() == []
+
+    @pytest.mark.parametrize("value", ["high", "HIGH", " High "])
+    def test_main_passes_the_input_through_lowercased(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+    ):
+        code, _, calls = _main(monkeypatch, tmp_path, fail_on=value)
+
+        assert code == 0
+        assert calls == [("https://server.example/mcp", "", [], "", "", "high")]
+
+    @pytest.mark.parametrize("value", ["severe", "info", "3"])
+    def test_an_unknown_severity_is_an_input_error(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str):
+        code, printed, calls = _main(monkeypatch, tmp_path, fail_on=value)
+
+        assert code == 1
+        assert calls == []
+        assert any(f"'fail-on' must be one of critical, high, medium or low, not '{value}'" in p for p in printed)
+
+    @pytest.mark.parametrize("args", ["--fail-on medium", "--fail-on=low", "--fail-o=low", "--smoke --fail-on=low"])
+    def test_a_fail_on_in_args_cannot_override_the_input(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, args: str
+    ):
+        code, printed, calls = _main(monkeypatch, tmp_path, fail_on="high", args=args)
+
+        assert code == 1
+        assert calls == []
+        assert any("set two thresholds" in p for p in printed)
+
+    def test_fail_under_in_args_is_not_mistaken_for_fail_on(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        code, _, calls = _main(monkeypatch, tmp_path, fail_on="high", args="--fail-under 80")
+
+        assert code == 0
+        assert calls[0][2] == ["--fail-under", "80"]
+
+    @pytest.mark.parametrize(
+        ("threshold", "expected"),
+        [
+            ("critical", ["crit_rule"]),
+            ("high", ["crit_rule", "high_rule", "readiness_rule"]),
+            ("medium", ["crit_rule", "high_rule", "medium_rule", "readiness_rule"]),
+            ("low", ["crit_rule", "high_rule", "medium_rule", "low_rule", "readiness_rule"]),
+        ],
+    )
+    def test_failed_rules_at_or_above_each_severity(self, threshold: str, expected: list[str]):
+        assert action.failed_at_or_above(make_failing_report(), threshold) == expected
+
+    def test_readiness_counts_only_when_the_score_counts_it(self):
+        assert "readiness_rule" not in action.failed_at_or_above(make_failing_report(counted=False), "high")
+
+    def test_exit_3_names_the_rules_at_or_above_the_threshold(self):
+        assert action.cli_gate_failures(make_failing_report(), 3, "high") == [
+            "mcpscore --fail-on high: 3 failed rules at or above HIGH: crit_rule, high_rule, readiness_rule"
+        ]
+
+    def test_a_partial_audit_is_named_in_the_failure(self):
+        (reason,) = action.cli_gate_failures(make_failing_report(partial=True), 3, "critical")
+
+        assert reason == (
+            "mcpscore --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule "
+            "(partial audit: only the checks that ran were judged)"
+        )
+
+    def test_both_gates_report_when_both_tripped(self):
+        report = make_failing_report()
+        report["config"] = {"gate": {"fail_on": "CRITICAL", "failed": ["crit_rule"]}}
+
+        assert action.cli_gate_failures(report, 3, "high") == [
+            "mcpscore --fail-on high: 3 failed rules at or above HIGH: crit_rule, high_rule, readiness_rule",
+            "mcpscore [gate] fail_on = CRITICAL: failed rule(s) crit_rule",
+        ]
+
+    def test_the_engine_line_names_rules_the_redacted_report_hides(self):
+        # A credential equal to "CRITICAL" is redacted from the report, severities included;
+        # the CLI judged its gate on the unredacted results and logged the rules to stderr.
+        report = make_failing_report()
+        for result in report["results"]:
+            if result["severity"] == "CRITICAL":
+                result["severity"] = "[redacted]"
+        stderr = (
+            "Audit finished. Final score: 1/9\n"
+            "Gate failed — --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule\n"
+        )
+
+        assert action.cli_gate_failures(report, 3, "critical", stderr) == [
+            "mcpscore --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule"
+        ]
+
+    def test_the_engine_line_is_preferred_and_keeps_its_partial_note(self):
+        stderr = (
+            "Gate failed — --fail-on high: 1 failed rule at or above HIGH: high_rule "
+            "(partial audit: only the checks that ran were judged)\n"
+            'Gate failed — [gate] fail_on = "high": 1 failed rule at or above HIGH: high_rule\n'
+        )
+
+        assert action.cli_gate_failures(make_failing_report(), 3, "high", stderr)[0] == (
+            "mcpscore --fail-on high: 1 failed rule at or above HIGH: high_rule "
+            "(partial audit: only the checks that ran were judged)"
+        )
+
+    def test_another_gates_line_is_not_taken_for_fail_on(self):
+        stderr = "Gate failed — --fail-under 90: score 1/9 (11%) is below the required 90%\n"
+
+        assert action.engine_gate_lines(stderr, "--fail-on high:") == []
+
+    def test_exit_3_with_nothing_at_the_threshold_falls_back_to_args(self):
+        # The CLI exited 3 for another reason, such as a --fail-under in `args`.
+        assert action.cli_gate_failures(make_report(), 3, "critical") == [
+            "mcpscore exited 3: a --fail-under or --fail-on gate passed through `args` was not met"
+        ]
+
+    def test_a_tripped_gate_publishes_the_report_then_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        report = make_failing_report()
+
+        code, printed, _ = _main(
+            monkeypatch, tmp_path, audit=lambda *a: (3, json.dumps(report), ""), fail_on="critical"
+        )
+
+        assert code == 1
+        assert (tmp_path / "report.json").exists()
+        assert "::error::mcpscore --fail-on critical: 1 failed rule at or above CRITICAL: crit_rule" in printed
+
+    def test_an_engine_without_the_flag_names_the_version_needed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        stderr = "usage: mcpscore [-h] ...\nmcpscore: error: unrecognized arguments: --fail-on=high\n"
+
+        code, printed, _ = _main(
+            monkeypatch, tmp_path, audit=lambda *a: (2, "", stderr), fail_on="high", version="1.34.1"
+        )
+
+        assert code == 1
+        assert any(f"'fail-on' needs mcpscore {action.FAIL_ON_MIN_VERSION} or later" in p for p in printed)
+
+
+class TestJunitPath:
+    """`junit-path` passes `--junit <path>` to the CLI, which writes the file itself."""
+
+    def test_the_flags_follow_a_fixed_order(self):
+        assert action.input_flags("a.sarif", "-a.xml", "low") == ["--sarif=a.sarif", "--junit=-a.xml", "--fail-on=low"]
+
+    def test_main_passes_the_input_through(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        code, _, calls = _main(monkeypatch, tmp_path, junit_path="mcpscore.xml")
+
+        assert code == 0
+        assert calls == [("https://server.example/mcp", "", [], "", "mcpscore.xml", "")]
+
+    def test_stdout_is_refused(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        code, printed, calls = _main(monkeypatch, tmp_path, junit_path="-")
+
+        assert code == 1
+        assert calls == []
+        assert any("'junit-path' must be a file path" in p for p in printed)
+
+    @pytest.mark.parametrize("args", ["--junit other.xml", "--junit=other.xml", "--jun=x.xml", "--ju x.xml"])
+    def test_a_junit_flag_in_args_cannot_override_the_input(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, args: str
+    ):
+        code, printed, calls = _main(monkeypatch, tmp_path, junit_path="mcpscore.xml", args=args)
+
+        assert code == 1
+        assert calls == []
+        assert any("'junit-path' and a `--junit` in `args` name two files" in p for p in printed)
+
+    def test_json_in_args_is_not_mistaken_for_junit(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        code, _, calls = _main(monkeypatch, tmp_path, junit_path="mcpscore.xml", args="--json")
+
+        assert code == 0
+        assert calls[0][2] == ["--json"]
+
+    def test_may_not_alias_report_path(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        monkeypatch.chdir(tmp_path)
+        code, printed, calls = _main(monkeypatch, tmp_path, junit_path=str(tmp_path / "x" / ".." / "report.json"))
+
+        assert code == 1
+        assert calls == []
+        assert any("'junit-path' and 'report-path' name the same file" in p for p in printed)
+
+    def test_may_not_alias_sarif_path(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        monkeypatch.chdir(tmp_path)
+        code, printed, calls = _main(monkeypatch, tmp_path, junit_path="out.xml", sarif_path="./out.xml")
+
+        assert code == 1
+        assert calls == []
+        assert any("'junit-path' and 'sarif-path' name the same file" in p for p in printed)
+
+    def test_a_stale_file_is_removed_before_the_audit(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        stale = tmp_path / "mcpscore.xml"
+        stale.write_text("<testsuites/>", encoding="utf-8")
+        seen: dict[str, bool] = {}
+
+        def failing_audit(*args):
+            seen["gone"] = not stale.exists()
+            return 2, "", "connection refused"
+
+        code, _, _ = _main(monkeypatch, tmp_path, audit=failing_audit, junit_path=str(stale))
+
+        assert code == 1
+        assert seen == {"gone": True}
+
+    def test_a_directory_at_the_path_is_an_input_error(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        (tmp_path / "dir").mkdir()
+        code, printed, calls = _main(monkeypatch, tmp_path, junit_path=str(tmp_path / "dir"))
+
+        assert code == 1
+        assert calls == []
+        assert any("'junit-path'" in p and "cannot be replaced" in p for p in printed)
+
+    def test_an_engine_without_the_flags_names_each_input(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        stderr = "mcpscore: error: unrecognized arguments: --junit=my results.xml --fail-on=low\n"
+
+        code, printed, _ = _main(
+            monkeypatch,
+            tmp_path,
+            audit=lambda *a: (2, "", stderr),
+            junit_path="my results.xml",
+            fail_on="low",
+            version="1.34.1",
+        )
+
+        assert code == 1
+        needs = [p for p in printed if "needs mcpscore" in p]
+        assert needs == [
+            f"::error::'junit-path' needs mcpscore {action.JUNIT_MIN_VERSION} or later; "
+            "set `version` to it or leave it empty",
+            f"::error::'fail-on' needs mcpscore {action.FAIL_ON_MIN_VERSION} or later; "
+            "set `version` to it or leave it empty",
+        ]
+
+    def test_a_flag_the_engine_accepted_is_not_blamed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        # Only --fail-on is listed as unrecognized; the junit input must not be named.
+        stderr = "mcpscore: error: unrecognized arguments: --fail-on=low\n"
+
+        _, printed, _ = _main(
+            monkeypatch, tmp_path, audit=lambda *a: (2, "", stderr), junit_path="results.xml", fail_on="low"
+        )
+
+        assert not any("'junit-path' needs" in p for p in printed)
+        assert any("'fail-on' needs" in p for p in printed)
+
+
+class TestBlockingFailures:
+    """The report's `blocking_failures` are listed above the score breakdown."""
+
+    def test_listed_above_the_severity_table(self):
+        report = make_report()
+        report["blocking_failures"] = [
+            {"rule_id": "crit_rule", "rule_name": "Crit", "severity": "CRITICAL"},
+            {"rule_id": "high_rule", "rule_name": "High", "severity": "HIGH"},
+        ]
+        body = action.build_report_markdown(report)
+
+        line = "**Blocking failures:** 2 failed rules at HIGH or above: `crit_rule` (CRITICAL), `high_rule` (HIGH)"
+        assert line in body
+        assert body.index(line) < body.index("| ✅ passed")
+
+    def test_one_rule_is_singular(self):
+        report = make_report()
+        report["blocking_failures"] = [{"rule_id": "high_rule", "rule_name": "High", "severity": "HIGH"}]
+
+        assert "1 failed rule at HIGH or above: `high_rule` (HIGH)" in action.build_report_markdown(report)
+
+    @pytest.mark.parametrize("value", [None, [], "not a list"])
+    def test_absent_empty_or_malformed_shows_nothing(self, value):
+        report = make_report()
+        if value is not None:
+            report["blocking_failures"] = value
+
+        assert "Blocking failures" not in action.build_report_markdown(report)

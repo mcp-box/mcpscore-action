@@ -25,6 +25,15 @@ from pathlib import Path
 SARIF_MIN_VERSION = "1.14.0"
 """First mcpscore release with ``--sarif``; an older engine rejects the flag as a usage error (exit 1)."""
 
+JUNIT_MIN_VERSION = "1.35.0"
+"""First mcpscore release with ``--junit``."""
+
+FAIL_ON_MIN_VERSION = "1.35.0"
+"""First mcpscore release with ``--fail-on``."""
+
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+"""mcpscore's rule severities, most severe first."""
+
 COMMENT_MARKER = "<!-- mcpscore-action -->"
 """Hidden marker that lets the action find and update its own PR comment."""
 
@@ -46,34 +55,85 @@ def audit_env() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in SECRET_INPUTS}
 
 
-def run_audit(target: str, version: str, extra_args: list[str], sarif_path: str = "") -> tuple[int, str, str]:
-    """Run ``uvx mcpscore[@version] <target> --json [--sarif <path>]`` and capture its output.
+def input_flags(sarif_path: str = "", junit_path: str = "", fail_on: str = "") -> list[str]:
+    """The CLI options this action's own inputs add, each bound to its value as one token.
+
+    One token, because a path that begins with `-` would otherwise be read as
+    another option instead of as the value.
+    """
+    flags = [f"--sarif={sarif_path}"] if sarif_path else []
+    if junit_path:
+        flags.append(f"--junit={junit_path}")
+    if fail_on:
+        flags.append(f"--fail-on={fail_on}")
+    return flags
+
+
+def run_audit(
+    target: str, version: str, extra_args: list[str], sarif_path: str = "", junit_path: str = "", fail_on: str = ""
+) -> tuple[int, str, str]:
+    """Run ``uvx mcpscore[@version] <target> --json`` plus the input flags, and capture its output.
 
     Returns:
         (exit_code, stdout, stderr). mcpscore writes the JSON report to stdout
         and logs to stderr; a non-zero exit means it could not audit (e.g.
-        connection failure, exit code 2). With ``sarif_path``, the CLI writes
-        the SARIF file itself, before its gates run.
+        connection failure, exit code 2). With ``sarif_path`` or ``junit_path``,
+        the CLI writes the file itself, before its gates run.
 
     """
     spec = f"mcpscore@{version}" if version else "mcpscore"
-    # Bound as one token: a path that begins with `-` would otherwise be read
-    # as another option instead of as the value.
-    cmd = ["uvx", spec, target, "--json", *([f"--sarif={sarif_path}"] if sarif_path else []), *extra_args]
+    cmd = ["uvx", spec, target, "--json", *input_flags(sarif_path, junit_path, fail_on), *extra_args]
     result = subprocess.run(cmd, capture_output=True, text=True, check=False, env=audit_env())
     return result.returncode, result.stdout, result.stderr
 
 
-def _names_sarif_option(arg: str) -> bool:
-    """Whether a CLI argument is ``--sarif``, ``--sarif=…``, or an unambiguous abbreviation argparse accepts.
+def _names_option(arg: str, option: str, shortest: str) -> bool:
+    """Whether a CLI argument is *option*, ``option=…``, or an abbreviation argparse resolves to it.
 
-    argparse matches option prefixes, so ``--sa=x`` already sets ``--sarif``:
-    no other mcpscore option begins with ``--sa`` (``--stdio`` and ``--smoke``
-    make ``--s`` ambiguous, and the CLI rejects that itself). Anything from
-    ``--sa`` up is an alias for this purpose.
+    argparse matches option prefixes, so ``--sa=x`` already sets ``--sarif``.
+    *shortest* is the shortest prefix no other mcpscore option shares.
     """
     name = arg.split("=", 1)[0]
-    return len(name) >= len("--sa") and "--sarif".startswith(name)
+    return len(name) >= len(shortest) and option.startswith(name)
+
+
+def _names_sarif_option(arg: str) -> bool:
+    """Whether a CLI argument sets ``--sarif`` (``--stdio`` and ``--smoke`` make ``--s`` ambiguous)."""
+    return _names_option(arg, "--sarif", "--sa")
+
+
+def _names_junit_option(arg: str) -> bool:
+    """Whether a CLI argument sets ``--junit`` (``--json`` makes ``--j`` ambiguous)."""
+    return _names_option(arg, "--junit", "--ju")
+
+
+def _names_fail_on_option(arg: str) -> bool:
+    """Whether a CLI argument sets ``--fail-on`` (``--fail-under`` makes ``--fail-`` ambiguous)."""
+    return _names_option(arg, "--fail-on", "--fail-o")
+
+
+def failed_at_or_above(report: dict, threshold: str) -> list[str]:
+    """The ids of failed rules counted in the score with a severity at or above *threshold*.
+
+    Mirrors the CLI's ``--fail-on``: readiness results count only when the
+    report says they are counted in the main score.
+    """
+    readiness = report.get("readiness") or {}
+    counted = list(report.get("results") or [])
+    if readiness.get("counted_in_main"):
+        counted.extend(readiness.get("results") or [])
+    allowed = SEVERITIES[: SEVERITIES.index(threshold.upper()) + 1]
+    return [r.get("rule_id", "?") for r in counted if not r.get("passed") and r.get("severity") in allowed]
+
+
+def unrecognized_flags(stderr: str, flags: list[str]) -> list[str]:
+    """The *flags* an older engine rejected as unrecognized arguments, judged from its usage error."""
+    for line in stderr.splitlines():
+        _, marker, rest = line.partition("unrecognized arguments:")
+        if marker:
+            listed = f" {rest.strip()} "
+            return [flag for flag in flags if f" {flag} " in listed]
+    return []
 
 
 def percentage(score: int, max_score: int) -> int:
@@ -172,6 +232,22 @@ def _failed_rules_section(report: dict) -> str:
     return f"<details><summary>{summary}</summary>\n\n" + "\n".join(items) + "\n\n</details>"
 
 
+def _blocking_lines(report: dict) -> list[str]:
+    """Markdown lines listing the report's ``blocking_failures`` (HIGH and CRITICAL), or none.
+
+    Placed above the score breakdown so a reader sees them before the number.
+    Reports from engines before 1.35.0 have no such field.
+    """
+    blocking = report.get("blocking_failures")
+    if not isinstance(blocking, list) or not blocking:
+        return []
+    items = ", ".join(
+        f"`{item.get('rule_id', '?')}` ({item.get('severity', '?')})" for item in blocking if isinstance(item, dict)
+    )
+    plural = "s" if len(blocking) != 1 else ""
+    return [f"**Blocking failures:** {len(blocking)} failed rule{plural} at HIGH or above: {items}", ""]
+
+
 def _config_lines(report: dict) -> list[str]:
     """Markdown lines describing an applied ``mcpscore.toml`` (the report's ``config`` block), or none.
 
@@ -215,6 +291,7 @@ def build_report_markdown(report: dict) -> str:
         f"**Target:** `{report.get('target', '?')}`  ·  "
         f"**Spec:** {spec.get('negotiated_version', 'unknown')} ({spec.get('era', 'unknown')})",
         "",
+        *_blocking_lines(report),
         *_config_lines(report),
         _severity_table(report),
         "",
@@ -247,20 +324,59 @@ def build_report_markdown(report: dict) -> str:
 
 
 # Exit codes that mean the audit completed and a gate the CLI itself enforces
-# failed: 3 for --fail-under / --fail-under-readiness / a configured [gate],
-# 4 for a --smoke check. The report is still on stdout and must still be
+# failed: 3 for --fail-under / --fail-under-readiness / --fail-on / a configured
+# [gate], 4 for a --smoke check. The report is still on stdout and must still be
 # published; the job fails afterwards with the reason.
 CLI_GATE_EXIT_CODES = (3, 4)
 
 
-def cli_gate_failures(report: dict, code: int) -> list[str]:
-    """Explain a CLI gate exit (3 or 4) from the report, so the job's error names the rules."""
+GATE_FAILED_PREFIX = "Gate failed — "
+"""How the CLI starts each failed-gate line it logs to stderr."""
+
+
+def engine_gate_lines(stderr: str, label: str) -> list[str]:
+    """The CLI's own failed-gate lines that begin with *label*, as logged to stderr.
+
+    The CLI judges its severity gates on the audit's results, and logs these
+    lines unredacted; the JSON report has supplied credentials redacted, and a
+    credential can equal a severity name, which hides those rules from it.
+    """
+    lines = []
+    for line in stderr.splitlines():
+        _, marker, failure = line.partition(GATE_FAILED_PREFIX)
+        if marker and failure.startswith(label):
+            lines.append(failure.strip())
+    return lines
+
+
+def cli_gate_failures(report: dict, code: int, fail_on: str = "", stderr: str = "") -> list[str]:
+    """Explain a CLI gate exit (3 or 4) so the job's error names the rules.
+
+    ``fail-on`` takes the CLI's own gate line from *stderr*, and rebuilds it
+    from the report only when that line is missing.
+    """
     if code == 3:
+        reasons = []
+        if fail_on:
+            label = f"--fail-on {fail_on.lower()}"
+            engine = engine_gate_lines(stderr, f"{label}:")
+            failed = failed_at_or_above(report, fail_on)
+            if engine:
+                reasons.extend(f"mcpscore {line}" for line in engine)
+            elif failed:
+                partial = " (partial audit: only the checks that ran were judged)" if report.get("partial") else ""
+                plural = "s" if len(failed) != 1 else ""
+                reasons.append(
+                    f"mcpscore {label}: {len(failed)} failed rule{plural} at or above {fail_on.upper()}: "
+                    f"{', '.join(failed)}{partial}"
+                )
         gate = (report.get("config") or {}).get("gate") or {}
         failed_ids = gate.get("failed") or []
         if failed_ids:
-            return [f"mcpscore [gate] fail_on = {gate.get('fail_on', '?')}: failed rule(s) {', '.join(failed_ids)}"]
-        return ["mcpscore exited 3: a --fail-under gate passed through `args` was not met"]
+            reasons.append(
+                f"mcpscore [gate] fail_on = {gate.get('fail_on', '?')}: failed rule(s) {', '.join(failed_ids)}"
+            )
+        return reasons or ["mcpscore exited 3: a --fail-under or --fail-on gate passed through `args` was not met"]
     if code == 4:
         checks = (report.get("smoke") or {}).get("checks") or []
         failed = [c.get("check_id", "?") for c in checks if c.get("verdict") == "fail"]
@@ -370,6 +486,21 @@ def main() -> int:
     version = env("version")
     extra_args = env("args").split()
     sarif_path = env("sarif-path")
+    junit_path = env("junit-path")
+    fail_on = env("fail-on").lower()
+    if fail_on and fail_on.upper() not in SEVERITIES:
+        print(f"::error::'fail-on' must be one of critical, high, medium or low, not '{fail_on}'")
+        return 1
+    if fail_on and any(_names_fail_on_option(arg) for arg in extra_args):
+        # argparse keeps the last occurrence, so the job would gate on a severity the input does not say.
+        print("::error::'fail-on' and a `--fail-on` in `args` set two thresholds; keep one (prefer the input)")
+        return 1
+    if junit_path == "-":
+        print("::error::'junit-path' must be a file path, not '-' (stdout carries the JSON report)")
+        return 1
+    if junit_path and any(_names_junit_option(arg) for arg in extra_args):
+        print("::error::'junit-path' and a `--junit` in `args` name two files; keep one (prefer the input)")
+        return 1
     if sarif_path == "-":
         # stdout carries the JSON report this action parses; the CLI refuses
         # the combination too, but the message here names the input.
@@ -386,26 +517,37 @@ def main() -> int:
         # after; one path for both would leave plain JSON where the upload looks.
         print("::error::'sarif-path' and 'report-path' name the same file; give the SARIF its own path")
         return 1
-    if sarif_path:
-        # The CLI writes the file only after an audit completes. Without this,
-        # a connection failure would leave an earlier step's file in place and
-        # an upload guarded by hashFiles() would ship stale findings as new.
+    if junit_path and Path(junit_path).resolve() == report_path.resolve():
+        print("::error::'junit-path' and 'report-path' name the same file; give the JUnit XML its own path")
+        return 1
+    if junit_path and sarif_path and Path(junit_path).resolve() == Path(sarif_path).resolve():
+        print("::error::'junit-path' and 'sarif-path' name the same file; give each its own path")
+        return 1
+    # The CLI writes these files only after an audit completes. Without this,
+    # a connection failure would leave an earlier step's file in place and an
+    # upload guarded by hashFiles() would ship stale findings as new.
+    for name, path in (("sarif-path", sarif_path), ("junit-path", junit_path)):
+        if not path:
+            continue
         try:
-            Path(sarif_path).unlink(missing_ok=True)
+            Path(path).unlink(missing_ok=True)
         except OSError as e:
-            print(f"::error::'sarif-path' {sarif_path} cannot be replaced: {e}")
+            print(f"::error::'{name}' {path} cannot be replaced: {e}")
             return 1
-    code, stdout, stderr = run_audit(target, version, extra_args, sarif_path)
+    code, stdout, stderr = run_audit(target, version, extra_args, sarif_path, junit_path, fail_on)
 
     if not stdout.strip() or (code != 0 and code not in CLI_GATE_EXIT_CODES):
         print(f"::error::mcpscore could not audit {target} (exit {code})")
-        # Only the token this action injected: a stray `--sariffoo` in `args`
+        # Only the tokens this action injected: a stray `--sariffoo` in `args`
         # is the CLI's own usage error, not a version problem.
-        if sarif_path and f"unrecognized arguments: --sarif={sarif_path}" in stderr:
-            print(
-                f"::error::'sarif-path' needs mcpscore {SARIF_MIN_VERSION} or later; "
-                "set `version` to it or leave it empty"
-            )
+        requirements = {
+            f"--sarif={sarif_path}": ("sarif-path", SARIF_MIN_VERSION),
+            f"--junit={junit_path}": ("junit-path", JUNIT_MIN_VERSION),
+            f"--fail-on={fail_on}": ("fail-on", FAIL_ON_MIN_VERSION),
+        }
+        for flag in unrecognized_flags(stderr, input_flags(sarif_path, junit_path, fail_on)):
+            name, minimum = requirements[flag]
+            print(f"::error::'{name}' needs mcpscore {minimum} or later; set `version` to it or leave it empty")
         sys.stderr.write(stderr)
         return 1
 
@@ -426,7 +568,9 @@ def main() -> int:
     pct = percentage(report["score"], report["max_score"])
     print(f"mcpscore: {report['score']}/{report['max_score']} ({pct}%), era {report.get('spec', {}).get('era')}")
 
-    failures = evaluate_gate(report, env("min-score"), env("min-readiness")) + cli_gate_failures(report, code)
+    failures = evaluate_gate(report, env("min-score"), env("min-readiness")) + cli_gate_failures(
+        report, code, fail_on, stderr
+    )
     for reason in failures:
         print(f"::error::{reason}")
     return 1 if failures else 0

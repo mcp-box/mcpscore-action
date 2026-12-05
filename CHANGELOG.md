@@ -9,6 +9,24 @@ release in the 1.x line moves; `@v1.3.0` pins one release.
 
 ## [Unreleased]
 
+### Added
+
+- **`fail-on` input: fail the job on a severity.** Set it to `critical`,
+  `high`, `medium` or `low` and the job fails on any failed rule counted in
+  the score at or above it, whatever the score. A partial audit is judged on
+  the checks that ran, and the error line says so. An unknown value, or a
+  `--fail-on` also passed through `args`, fails the job before the audit.
+- **`junit-path` input: the audit as JUnit XML**, one test case per rule,
+  written before any gate runs, for test-report steps and artifacts. Its own
+  file: `-`, `report-path` or `sarif-path` fail the job before the audit, as
+  does a `--junit` also passed through `args`.
+- The comment and job summary list the report's blocking failures (failed
+  HIGH and CRITICAL rules) above the score breakdown.
+
+Both inputs need mcpscore 1.35.0 or later, which the default `version`
+(latest) satisfies; an older `version` fails the job with a message naming
+the input and the release it needs.
+
 ## [1.3.0] - 2026-10-17
 
 ### Changed
