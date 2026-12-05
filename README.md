@@ -47,8 +47,12 @@ the audit is deterministic, so the same server scores the same on every run.
 - **The same report in the job summary**, which needs no token at all.
 - **The JSON report** written to `report-path`, ready to upload as an
   artifact or diff between runs.
+- **Blocking failures first:** the comment lists every failed HIGH or
+  CRITICAL rule above the score breakdown (mcpscore 1.35.0 or later).
 - **Optionally, the findings as SARIF** at `sarif-path`, for GitHub code
   scanning: [send findings to code scanning](#send-findings-to-code-scanning).
+- **Optionally, every rule as a JUnit test case** at `junit-path`:
+  [keep the results as JUnit XML](#keep-the-results-as-junit-xml).
 - **Every number as a step output**: score, maximum, percentage, the
   readiness trio, era, and negotiated version.
 
@@ -130,6 +134,32 @@ fail_on = "high"
 ::error::mcpscore [gate] fail_on = HIGH: failed rule(s) tools_description_present_in_all
 ```
 
+### Fail on a severity
+
+A score of 90% can still hide a failed HIGH rule. Set `fail-on` and the job
+also fails on any failed rule at or above that severity, whatever the score.
+It accepts `critical`, `high`, `medium` or `low`, and works with or without
+`min-score`. Needs mcpscore 1.35.0 or later, which the default `version`
+(latest) satisfies.
+
+```yaml
+- uses: mcp-box/mcpscore-action@v1
+  with:
+    target: https://your-server.example/mcp
+    min-score: 80
+    fail-on: high
+```
+
+```text
+::error::fail-on high: failed rule(s) security_origin_validation
+```
+
+It judges the rules the score counts: a readiness rule only when the server's
+readiness points are in the main score, and a rule re-ranked in
+`mcpscore.toml` at its new severity. On a partial audit it judges the checks
+that ran, and the error line says so. It is the input form of
+`[gate] fail_on`, below; when both are set, both are checked.
+
 ### Smoke-test the tools
 
 The audit never calls tools. For a server you own, add `--smoke` through
@@ -194,6 +224,33 @@ a URL target's scheme, host, port, and path and nothing else of it, and a
 command's program name only. Details of the format are in the
 [CLI reference](https://docs.mcpscore.dev/cli#sarif-for-github-code-scanning).
 
+### Keep the results as JUnit XML
+
+Set `junit-path` and the CLI writes the audit as JUnit XML: one test suite per
+rule group and one test case per rule, named by its `rule_id`. A failed rule is
+a failure carrying its message and suggested fix; a skipped rule is skipped
+with the reason. Any step that reads JUnit XML can show it, and an artifact
+keeps it with the run. Needs mcpscore 1.35.0 or later.
+
+```yaml
+steps:
+  - uses: mcp-box/mcpscore-action@v1
+    with:
+      target: https://your-server.example/mcp
+      min-score: 80
+      junit-path: mcpscore.xml
+  - uses: actions/upload-artifact@v4
+    # A failed gate still wrote the file; a connection failure did not.
+    if: ${{ !cancelled() && hashFiles('mcpscore.xml') != '' }}
+    with:
+      name: mcpscore-junit
+      path: mcpscore.xml
+```
+
+Like the SARIF file, it is written before any gate runs and shows a URL
+target's scheme, host, port and path only. The layout is in the
+[CLI reference](https://docs.mcpscore.dev/cli#junit-xml-for-ci-test-reports).
+
 ### Also require readiness for MCP 2026-07-28
 
 ```yaml
@@ -239,11 +296,13 @@ a commit and `version` to a mcpscore release:
 | `target`        | required               | Server URL (Streamable HTTP or SSE), or a local `.py` or `.js` path                                                                                                                                  |
 | `min-score`     | no gate                | Fail the job when the main score percentage (0–100) is below this, or when the audit was partial. With a `mcpscore.toml` in the repo, that is the configured score                                   |
 | `min-readiness` | no gate                | Fail the job when the readiness percentage (0–100) is below this. Skipped when readiness was not assessed                                                                                            |
+| `fail-on`       | no gate                | Fail the job when any failed rule counted in the score is at or above this severity: `critical`, `high`, `medium` or `low`. Needs mcpscore 1.35.0 or later. Do not also pass `--fail-on` through `args` |
 | `comment`       | `true`                 | Post or update the report comment on the pull request                                                                                                                                                |
 | `args`          | —                      | Extra arguments passed to the mcpscore CLI, split on whitespace. Write each as one token, for example `--header=X-Api-Key:$KEY`                                                                      |
 | `version`       | latest                 | mcpscore release to run, for example `1.12.0`                                                                                                                                                        |
 | `report-path`   | `mcpscore-report.json` | Where the JSON report is written                                                                                                                                                                     |
 | `sarif-path`    | off                    | Also write the failed rules as SARIF 2.1.0 here, for `github/codeql-action/upload-sarif`. Needs mcpscore 1.14.0 or later. Its own file, not `report-path`; do not also pass `--sarif` through `args` |
+| `junit-path`    | off                    | Also write the audit as JUnit XML here, one test case per rule. Needs mcpscore 1.35.0 or later. Its own file, not `report-path` or `sarif-path`; do not also pass `--junit` through `args`             |
 | `github-token`  | `github.token`         | Token for the comment. Needs `pull-requests: write`                                                                                                                                                  |
 
 ## Outputs
@@ -261,8 +320,9 @@ a commit and `version` to a mcpscore release:
 |-----------------------------------------------------------|---------------------------------------------------------------------------------------|-------------------|
 | Score under `min-score` or `min-readiness`                | `::error::score 70/91 (77%) is below the required 80%`                                | Yes               |
 | `min-score` set and the audit was partial                 | `::error::min-score 80: this was a partial audit; …`                                  | Yes               |
+| `fail-on` tripped (CLI exit 3)                            | `::error::fail-on high: failed rule(s) …`                                             | Yes               |
 | A configured `[gate]` tripped (CLI exit 3)                | `::error::mcpscore [gate] fail_on = HIGH: failed rule(s) …`                           | Yes               |
-| `--fail-under` passed through `args` not met (CLI exit 3) | ``::error::mcpscore exited 3: a --fail-under gate passed through `args` was not met`` | Yes               |
+| A gate passed through `args` not met (CLI exit 3)         | ``::error::mcpscore exited 3: a --fail-under or --fail-on gate passed through `args` was not met`` | Yes |
 | A `--smoke` check failed (CLI exit 4)                     | `::error::mcpscore --smoke: failed check(s) …`                                        | Yes               |
 | The server could not be audited (any other non-zero exit) | `::error::mcpscore could not audit <target> (exit N)`                                 | No                |
 
@@ -308,6 +368,12 @@ produced no report skips all of them.
 
 - Cause: the `version` input pins an mcpscore release without `--sarif`.
 - Fix: set `version` to `1.14.0` or later, or leave it empty for the latest.
+
+**`fail-on` or `junit-path` fails with `needs mcpscore 1.35.0 or later`**
+
+- Cause: the `version` input pins an mcpscore release without `--fail-on` or
+  `--junit`.
+- Fix: set `version` to `1.35.0` or later, or leave it empty for the latest.
 
 **A local target fails with `Server script not found`**
 

@@ -120,3 +120,47 @@ jobs:
         env:
           OUTCOME: ${{ steps.strict.outcome }}
         run: test "$OUTCOME" = "failure"
+
+  junit-and-fail-on:
+    # The end-to-end proof for `junit-path` and `fail-on`, pinned to the first
+    # engine release with both flags.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: fail-on low trips on any counted failure (and we expect it to)
+        id: gated
+        continue-on-error: true
+        uses: ./
+        with:
+          target: https://mcp.deepwiki.com/mcp
+          version: "1.35.0"
+          fail-on: low
+          junit-path: mcpscore.xml
+          comment: "false"
+      - name: Assert the gate failed only if a counted rule failed, and the JUnit file matches the report
+        # Independent of DeepWiki's score: the JSON report from this very run
+        # says which rules failed, and the outcome and the XML must agree.
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.gated.outcome }}
+        run: |
+          test -f mcpscore.xml
+          python3 - <<'PY'
+          import json, os
+          import xml.etree.ElementTree as ET
+          report = json.load(open("mcpscore-report.json", encoding="utf-8"))
+          counted = list(report["results"])
+          if report.get("readiness", {}).get("counted_in_main"):
+              counted += report["readiness"].get("results", [])
+          failed = {r["rule_id"] for r in counted if not r["passed"]}
+          expected = "failure" if failed else "success"
+          assert os.environ["OUTCOME"] == expected, (os.environ["OUTCOME"], sorted(failed))
+          cases = ET.parse("mcpscore.xml").getroot().iter("testcase")
+          in_xml = {c.get("name") for c in cases if c.find("failure") is not None}
+          assert failed <= in_xml, (sorted(failed - in_xml))
+          print(f"gate {expected}; {len(in_xml)} failed test cases cover the {len(failed)} counted failures")
+          PY

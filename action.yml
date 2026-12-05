@@ -22,6 +22,10 @@ inputs:
     description: "Fail the job if the readiness percentage (0–100) is below this. Empty = no gate."
     required: false
     default: ""
+  fail-on:
+    description: "Fail the job if any failed rule counted in the score is at or above this severity: critical, high, medium or low. Empty = no gate. Needs mcpscore 1.35.0 or later."
+    required: false
+    default: ""
   comment:
     description: "Post/update a report comment on the pull request (true/false)."
     required: false
@@ -36,6 +40,10 @@ inputs:
     default: "mcpscore-report.json"
   sarif-path:
     description: "Also write the failed rules as SARIF 2.1.0 to this path, for github/codeql-action/upload-sarif. Empty = off. Needs mcpscore 1.14.0 or later."
+    required: false
+    default: ""
+  junit-path:
+    description: "Also write the audit as JUnit XML to this path, one test case per rule, for test-report actions. Empty = off. Needs mcpscore 1.35.0 or later."
     required: false
     default: ""
   github-token:
@@ -86,8 +94,10 @@ runs:
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_MIN_SCORE: ${{ inputs.min-score }}
         INPUT_MIN_READINESS: ${{ inputs.min-readiness }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_ARGS: ${{ inputs.args }}
         INPUT_REPORT_PATH: ${{ inputs.report-path }}
         INPUT_SARIF_PATH: ${{ inputs.sarif-path }}
+        INPUT_JUNIT_PATH: ${{ inputs.junit-path }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
