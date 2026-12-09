@@ -107,6 +107,8 @@ def inert(markdown: str) -> bool:
         if delimiter is None:
             outside.append(markdown[position])
         position += 1
+    if delimiter is not None:
+        return False  # an unclosed run is literal text, so whatever follows it renders
     text = "".join(outside)
     return not any(marker in text for marker in (*ACTIVE_MARKDOWN, "@octocat"))
 
@@ -160,6 +162,27 @@ class TestServerStrings:
     @pytest.mark.parametrize("value", ["2026-07-28", "1.35.0", "1.35.0rc1", "dual-era", "unknown"])
     def test_word_keeps_plain_tokens_plain(self, value: str):
         assert action._word(value) == value
+
+    def test_inert_rejects_an_unclosed_code_span(self):
+        assert not inert("``@octocat` [x](https://evil.example)")
+        assert inert("`@octocat`")
+
+    @pytest.mark.parametrize("era", ["legacy\n##[add-mask]security-warning", "##[warning]x", "a b"])
+    def test_summary_line_logs_only_a_plain_era(
+        self, era: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ):
+        report = make_report()
+        report["spec"]["era"] = era
+        monkeypatch.chdir(tmp_path)
+        for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_EVENT_PATH"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("INPUT_TARGET", "https://server.example/mcp")
+        monkeypatch.setenv("INPUT_COMMENT", "false")
+        monkeypatch.setattr(action, "run_audit", lambda *_args, **_kwargs: (0, json.dumps(report), ""))
+        assert action.main() == 0
+        out = capsys.readouterr().out
+        assert "##[" not in out
+        assert "mcpscore: 88/97 (91%), era unknown" in out
 
     def test_backticked_value_is_padded(self):
         assert action._code("`a`") == "`` `a` ``"

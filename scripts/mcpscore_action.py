@@ -617,7 +617,9 @@ def main() -> int:
         post_or_update_comment(report, env("github-token"))
 
     pct = percentage(report["score"], report["max_score"])
-    era = " ".join(str(report.get("spec", {}).get("era")).split())
+    # Only a plain word reaches the log: the runner also reads "##[command]" anywhere in a line.
+    era = report.get("spec", {}).get("era")
+    era = era if isinstance(era, str) and _WORD_RE.fullmatch(era) else "unknown"
     print(f"mcpscore: {report['score']}/{report['max_score']} ({pct}%), era {era}")
 
     failures = evaluate_gate(report, env("min-score"), env("min-readiness")) + cli_gate_failures(
