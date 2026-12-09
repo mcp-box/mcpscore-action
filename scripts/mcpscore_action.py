@@ -476,6 +476,22 @@ def post_or_update_comment(report: dict, token: str) -> None:
         print(f"Could not post PR comment (non-fatal): {e}")
 
 
+def comment_enabled() -> bool:
+    """Whether the ``comment`` input asks for a PR comment: ``true`` in any case, surrounding whitespace ignored."""
+    return env("comment", "true").lower() == "true"
+
+
+def write_comment_output() -> int:
+    """Write ``comment=true|false`` to ``GITHUB_OUTPUT``, so action.yml gates the token on the same parsing."""
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if not output_path:
+        print("::error::GITHUB_OUTPUT is not set")
+        return 1
+    with Path(output_path).open("a", encoding="utf-8") as f:
+        f.write(f"comment={'true' if comment_enabled() else 'false'}\n")
+    return 0
+
+
 def main() -> int:
     """Run the audit, publish results, and apply the gates. Returns the exit code."""
     target = env("target")
@@ -562,7 +578,7 @@ def main() -> int:
     set_outputs(report)
     write_job_summary(report)
 
-    if env("comment", "true").lower() == "true":
+    if comment_enabled():
         post_or_update_comment(report, env("github-token"))
 
     pct = percentage(report["score"], report["max_score"])
@@ -577,4 +593,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(write_comment_output() if sys.argv[1:] == ["--comment-output"] else main())
