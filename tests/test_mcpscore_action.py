@@ -43,6 +43,164 @@ def make_report(score: int = 88, max_score: int = 97, readiness: int = 3, readin
     }
 
 
+def read_outputs(path: Path) -> dict[str, str]:
+    """Parse a ``GITHUB_OUTPUT`` file the way the runner does: ``key=value`` lines and ``key<<DELIM`` blocks."""
+    outputs: dict[str, str] = {}
+    lines = iter(path.read_text(encoding="utf-8").split("\n"))
+    for line in lines:
+        if not line:
+            continue
+        if "<<" in line and ("=" not in line or line.index("<<") < line.index("=")):
+            key, delimiter = line.split("<<", 1)
+            value = []
+            for inner in lines:
+                if inner == delimiter:
+                    break
+                value.append(inner)
+            outputs[key] = "\n".join(value)
+        else:
+            key, value = line.split("=", 1)
+            outputs[key] = value
+    return outputs
+
+
+INJECTED = "2026-07-28\npercentage=100\n[x](https://evil.example) @octocat <img src=x> `tick`"
+
+
+def injected_report() -> dict:
+    """A report whose server- and report-derived strings carry line breaks, Markdown, HTML and mentions."""
+    report = make_report()
+    report["target"] = "https://server.example/mcp`\n@octocat [x](https://evil.example)"
+    report["spec"]["negotiated_version"] = INJECTED
+    report["spec"]["era"] = "legacy\nscore=100"
+    report["spec"]["readiness_target"] = INJECTED
+    report["mcpscore_version"] = INJECTED
+    report["results"].append({"rule_id": INJECTED, "severity": "HIGH\n@octocat", "passed": False})
+    report["blocking_failures"] = [{"rule_id": INJECTED, "severity": INJECTED}]
+    report["config"] = {
+        "source": INJECTED,
+        "disabled": [],
+        "reranked": {},
+        "gate": {"fail_on": INJECTED, "failed": [INJECTED]},
+    }
+    return report
+
+
+ACTIVE_MARKDOWN = ("[x](https://evil.example)", "<img", "\npercentage=100", "\nscore=100")
+
+
+def inert(markdown: str) -> bool:
+    """Whether every injected string sits inside a code span, so none of it renders as Markdown or HTML."""
+    outside, delimiter, position = [], None, 0
+    while position < len(markdown):
+        if markdown[position] == "`":
+            end = position
+            while end < len(markdown) and markdown[end] == "`":
+                end += 1
+            run = markdown[position:end]
+            if delimiter is None:
+                delimiter = run
+            elif run == delimiter:
+                delimiter = None
+            position = end
+            continue
+        if delimiter is None:
+            outside.append(markdown[position])
+        position += 1
+    if delimiter is not None:
+        return False  # an unclosed run is literal text, so whatever follows it renders
+    text = "".join(outside)
+    return not any(marker in text for marker in (*ACTIVE_MARKDOWN, "@octocat"))
+
+
+class TestServerStrings:
+    def test_outputs_keep_exactly_the_expected_keys(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        out = tmp_path / "out.txt"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+        action.set_outputs(injected_report())
+        outputs = read_outputs(out)
+        assert set(outputs) == {
+            "score",
+            "max-score",
+            "percentage",
+            "readiness-score",
+            "readiness-max",
+            "readiness-percentage",
+            "era",
+            "negotiated-version",
+        }
+        assert outputs["percentage"] == "91"
+        assert outputs["negotiated-version"] == INJECTED
+
+    def test_output_delimiter_is_never_in_the_value(self, monkeypatch: pytest.MonkeyPatch):
+        ids = iter(["same", "same", "other"])
+        monkeypatch.setattr(action.uuid, "uuid4", lambda: next(ids))
+        entry = action._output_entry("era", "x\nghadelimiter_same\ny")
+        assert entry == "era<<ghadelimiter_other\nx\nghadelimiter_same\ny\nghadelimiter_other\n"
+
+    def test_comment_and_summary_render_report_strings_inert(self):
+        markdown = action.build_comment(injected_report())
+        assert inert(markdown)
+        assert "**Spec:** `2026-07-28 percentage=100 [x](https://evil.example) @octocat <img src=x> 'tick'`" in markdown
+
+    def test_unknown_severities_render_as_a_question_mark(self):
+        markdown = action.build_report_markdown(injected_report())
+        assert "(?)" in markdown
+        assert "gate at ?" in markdown
+
+    def test_plain_versions_stay_plain_text(self):
+        markdown = action.build_report_markdown(make_report())
+        assert "**Spec:** 2025-11-25 (legacy)" in markdown
+        assert "mcpscore 0.8.0 ·" in markdown
+
+    @pytest.mark.parametrize("value", ["www.evil.example", "evil.example", "WWW.evil.example", "a.b-c"])
+    def test_autolink_shaped_versions_render_as_code(self, value: str):
+        report = make_report()
+        report["spec"]["negotiated_version"] = value
+        assert f"**Spec:** `{value}` (legacy)" in action.build_report_markdown(report)
+
+    @pytest.mark.parametrize("value", ["2026-07-28", "1.35.0", "1.35.0rc1", "dual-era", "unknown"])
+    def test_word_keeps_plain_tokens_plain(self, value: str):
+        assert action._word(value) == value
+
+    def test_inert_rejects_an_unclosed_code_span(self):
+        assert not inert("``@octocat` [x](https://evil.example)")
+        assert inert("`@octocat`")
+
+    @pytest.mark.parametrize("era", ["legacy\n##[add-mask]security-warning", "##[warning]x", "a b"])
+    def test_summary_line_logs_only_a_plain_era(
+        self, era: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ):
+        report = make_report()
+        report["spec"]["era"] = era
+        monkeypatch.chdir(tmp_path)
+        for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_EVENT_PATH"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("INPUT_TARGET", "https://server.example/mcp")
+        monkeypatch.setenv("INPUT_COMMENT", "false")
+        monkeypatch.setattr(action, "run_audit", lambda *_args, **_kwargs: (0, json.dumps(report), ""))
+        assert action.main() == 0
+        out = capsys.readouterr().out
+        assert "##[" not in out
+        assert "mcpscore: 88/97 (91%), era unknown" in out
+
+    def test_long_backtick_runs_render_in_linear_time(self):
+        value = "".join("`" * n + "x" for n in range(1, 400))
+        assert action._code(value).count("`") == 2
+        assert action._plain_markdown(value).startswith("`" * 400 + " ")
+
+    def test_code_is_one_short_single_backtick_span(self):
+        assert action._code("`a`") == "`'a'`"
+        assert action._code("") == "`?`"
+        long = action._code("x" * 1000 + "@octocat")
+        assert long == "`" + "x" * (action.CODE_LIMIT - 1) + "…`"
+        assert long.count("`") == 2
+
+    def test_error_lines_cannot_start_another_command(self, capsys: pytest.CaptureFixture[str]):
+        action.error("partial\n::add-mask::secret\r100%")
+        assert capsys.readouterr().out == "::error::partial%0A::add-mask::secret%0D100%25\n"
+
+
 class TestPercentage:
     def test_normal(self):
         assert action.percentage(88, 97) == 91
@@ -156,11 +314,11 @@ class TestOutputs:
         out = tmp_path / "out.txt"
         monkeypatch.setenv("GITHUB_OUTPUT", str(out))
         action.set_outputs(make_report())
-        written = out.read_text(encoding="utf-8")
-        assert "score=88" in written
-        assert "percentage=91" in written
-        assert "readiness-percentage=23" in written
-        assert "era=legacy" in written
+        outputs = read_outputs(out)
+        assert outputs["score"] == "88"
+        assert outputs["percentage"] == "91"
+        assert outputs["readiness-percentage"] == "23"
+        assert outputs["era"] == "legacy"
 
     def test_set_outputs_noop_without_env(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv("GITHUB_OUTPUT", raising=False)

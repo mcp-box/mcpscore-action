@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 SARIF_MIN_VERSION = "1.14.0"
@@ -33,6 +35,14 @@ FAIL_ON_MIN_VERSION = "1.35.0"
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 """mcpscore's rule severities, most severe first."""
+
+# Letters and hyphens ("dual-era"), or a token that starts with a digit ("2026-07-28", "1.35.0"): GitHub
+# autolinks neither ("www.x" and "x.com" both are), and neither holds Markdown.
+_BACKTICKS_RE = re.compile(r"`+")
+_WORD_RE = re.compile(r"[A-Za-z-]+|[0-9][A-Za-z0-9.-]*")
+
+CODE_LIMIT = 200
+"""Most characters of one report value shown in the comment or job summary."""
 
 COMMENT_MARKER = "<!-- mcpscore-action -->"
 """Hidden marker that lets the action find and update its own PR comment."""
@@ -197,10 +207,46 @@ def _severity_table(report: dict) -> str:
 def _plain_markdown(value: str) -> str:
     """Render report text literally without active Markdown, HTML or mentions."""
     text = " ".join(value.split())
-    delimiter = "`"
-    while delimiter in text:
-        delimiter += "`"
+    delimiter = _fence(text)
     return delimiter + " " + text + " " + delimiter
+
+
+def _fence(text: str) -> str:
+    """A backtick run one longer than the longest in *text*, found in one pass."""
+    return "`" * (max((len(run) for run in _BACKTICKS_RE.findall(text)), default=0) + 1)
+
+
+def _code(value: object) -> str:
+    """Render a report value as one short inline code span that cannot open Markdown, HTML, links or mentions.
+
+    Backticks become apostrophes and the value is cut at ``CODE_LIMIT`` characters, so a single-backtick span always
+    holds it and no renderer limit on long spans or fences applies.
+    """
+    text = " ".join(str(value).split()).replace("`", "'") or "?"
+    if len(text) > CODE_LIMIT:
+        text = text[: CODE_LIMIT - 1] + "…"
+    return f"`{text}`"
+
+
+def _word(value: object) -> str:
+    """A version or era as plain text when it cannot render as a link or Markdown, else as inline code."""
+    text = str(value)
+    return text if _WORD_RE.fullmatch(text) else _code(text)
+
+
+def _severity(value: object) -> str:
+    """A rule severity as the report gives it, or ``?`` when it is not one of mcpscore's."""
+    return value if isinstance(value, str) and value in SEVERITIES else "?"
+
+
+def _escape_command(value: str) -> str:
+    """Escape a workflow-command message so a line break in it cannot start another command."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def error(message: str) -> None:
+    """Print *message* as one ``::error::`` workflow command."""
+    print(f"::error::{_escape_command(message)}")
 
 
 def _failed_rules_section(report: dict) -> str:
@@ -214,7 +260,7 @@ def _failed_rules_section(report: dict) -> str:
         label = ""
         if is_readiness:
             label = " — readiness, " + ("counted in score" if readiness.get("counted_in_main") else "informative")
-        item = f"- `{result['rule_id']}` ({result['severity']}){label}"
+        item = f"- {_code(result.get('rule_id', '?'))} ({_severity(result.get('severity'))}){label}"
         message = result.get("message")
         if isinstance(message, str) and message.strip():
             item += "\n  " + _plain_markdown(message)
@@ -242,7 +288,9 @@ def _blocking_lines(report: dict) -> list[str]:
     if not isinstance(blocking, list) or not blocking:
         return []
     items = ", ".join(
-        f"`{item.get('rule_id', '?')}` ({item.get('severity', '?')})" for item in blocking if isinstance(item, dict)
+        f"{_code(item.get('rule_id', '?'))} ({_severity(item.get('severity'))})"
+        for item in blocking
+        if isinstance(item, dict)
     )
     plural = "s" if len(blocking) != 1 else ""
     return [f"**Blocking failures:** {len(blocking)} failed rule{plural} at HIGH or above: {items}", ""]
@@ -267,12 +315,13 @@ def _config_lines(report: dict) -> list[str]:
     gate = block.get("gate") or {}
     fail_on = gate.get("fail_on", "?")
     if gate:
-        parts.append(f"gate at {fail_on}")
-    lines = [f"**Config:** `{block.get('source', 'mcpscore.toml')}` — {', '.join(parts) if parts else 'no overrides'}"]
+        parts.append(f"gate at {_severity(fail_on)}")
+    source = _code(block.get("source", "mcpscore.toml"))
+    lines = [f"**Config:** {source} — {', '.join(parts) if parts else 'no overrides'}"]
     failed_ids = gate.get("failed") or []
     if failed_ids:
-        failed = ", ".join(f"`{rule_id}`" for rule_id in failed_ids)
-        lines.append(f"**Gate failed:** {len(failed_ids)} rule(s) at or above {fail_on}: {failed}")
+        failed = ", ".join(_code(rule_id) for rule_id in failed_ids)
+        lines.append(f"**Gate failed:** {len(failed_ids)} rule(s) at or above {_severity(fail_on)}: {failed}")
     lines.append("")
     return lines
 
@@ -288,8 +337,8 @@ def build_report_markdown(report: dict) -> str:
     lines = [
         f"## 🔦 mcpscore — {score}/{max_score} ({pct}%)",
         "",
-        f"**Target:** `{report.get('target', '?')}`  ·  "
-        f"**Spec:** {spec.get('negotiated_version', 'unknown')} ({spec.get('era', 'unknown')})",
+        f"**Target:** {_code(report.get('target', '?'))}  ·  "
+        f"**Spec:** {_word(spec.get('negotiated_version', 'unknown'))} ({_word(spec.get('era', 'unknown'))})",
         "",
         *_blocking_lines(report),
         *_config_lines(report),
@@ -309,7 +358,7 @@ def build_report_markdown(report: dict) -> str:
             else "informative, not counted in the main score"
         )
         lines.append(
-            f"**Readiness for MCP {spec.get('readiness_target', '')}:** "
+            f"**Readiness for MCP {_word(spec.get('readiness_target', '?'))}:** "
             f"{readiness.get('score', 0)}/{readiness_max} ({readiness_pct}%) — {counted}."
         )
         lines.append("")
@@ -317,7 +366,7 @@ def build_report_markdown(report: dict) -> str:
     lines.append(_failed_rules_section(report))
     lines.append("")
     lines.append(
-        f"<sub>mcpscore {report.get('mcpscore_version', '')} · "
+        f"<sub>mcpscore {_word(report.get('mcpscore_version', '?'))} · "
         f"[docs](https://docs.mcpscore.dev) · [methodology](https://docs.mcpscore.dev/methodology)</sub>"
     )
     return "\n".join(lines)
@@ -407,7 +456,18 @@ def set_outputs(report: dict) -> None:
     }
     with Path(output_path).open("a", encoding="utf-8") as f:
         for key, value in outputs.items():
-            f.write(f"{key}={value}\n")
+            f.write(_output_entry(key, str(value)))
+
+
+def _output_entry(key: str, value: str) -> str:
+    """One ``GITHUB_OUTPUT`` entry in the delimiter form, so a line break in *value* cannot add another key.
+
+    The delimiter is random per entry, as in ``@actions/core``, and never part of the value.
+    """
+    delimiter = f"ghadelimiter_{uuid.uuid4()}"
+    while delimiter in value:
+        delimiter = f"ghadelimiter_{uuid.uuid4()}"
+    return f"{key}<<{delimiter}\n{value}\n{delimiter}\n"
 
 
 def write_job_summary(report: dict) -> None:
@@ -480,7 +540,7 @@ def main() -> int:
     """Run the audit, publish results, and apply the gates. Returns the exit code."""
     target = env("target")
     if not target:
-        print("::error::'target' input is required")
+        error("'target' input is required")
         return 1
 
     version = env("version")
@@ -489,39 +549,39 @@ def main() -> int:
     junit_path = env("junit-path")
     fail_on = env("fail-on").lower()
     if fail_on and fail_on.upper() not in SEVERITIES:
-        print(f"::error::'fail-on' must be one of critical, high, medium or low, not '{fail_on}'")
+        error(f"'fail-on' must be one of critical, high, medium or low, not '{fail_on}'")
         return 1
     if fail_on and any(_names_fail_on_option(arg) for arg in extra_args):
         # argparse keeps the last occurrence, so the job would gate on a severity the input does not say.
-        print("::error::'fail-on' and a `--fail-on` in `args` set two thresholds; keep one (prefer the input)")
+        error("'fail-on' and a `--fail-on` in `args` set two thresholds; keep one (prefer the input)")
         return 1
     if junit_path == "-":
-        print("::error::'junit-path' must be a file path, not '-' (stdout carries the JSON report)")
+        error("'junit-path' must be a file path, not '-' (stdout carries the JSON report)")
         return 1
     if junit_path and any(_names_junit_option(arg) for arg in extra_args):
-        print("::error::'junit-path' and a `--junit` in `args` name two files; keep one (prefer the input)")
+        error("'junit-path' and a `--junit` in `args` name two files; keep one (prefer the input)")
         return 1
     if sarif_path == "-":
         # stdout carries the JSON report this action parses; the CLI refuses
         # the combination too, but the message here names the input.
-        print("::error::'sarif-path' must be a file path, not '-' (stdout carries the JSON report)")
+        error("'sarif-path' must be a file path, not '-' (stdout carries the JSON report)")
         return 1
     if sarif_path and any(_names_sarif_option(arg) for arg in extra_args):
         # argparse keeps the last occurrence, so a `--sarif` in `args` would
         # silently redirect the file away from the path the upload step reads.
-        print("::error::'sarif-path' and a `--sarif` in `args` name two files; keep one (prefer the input)")
+        error("'sarif-path' and a `--sarif` in `args` name two files; keep one (prefer the input)")
         return 1
     report_path = Path(env("report-path", "mcpscore-report.json"))
     if sarif_path and Path(sarif_path).resolve() == report_path.resolve():
         # The CLI writes the SARIF first and this action writes the JSON report
         # after; one path for both would leave plain JSON where the upload looks.
-        print("::error::'sarif-path' and 'report-path' name the same file; give the SARIF its own path")
+        error("'sarif-path' and 'report-path' name the same file; give the SARIF its own path")
         return 1
     if junit_path and Path(junit_path).resolve() == report_path.resolve():
-        print("::error::'junit-path' and 'report-path' name the same file; give the JUnit XML its own path")
+        error("'junit-path' and 'report-path' name the same file; give the JUnit XML its own path")
         return 1
     if junit_path and sarif_path and Path(junit_path).resolve() == Path(sarif_path).resolve():
-        print("::error::'junit-path' and 'sarif-path' name the same file; give each its own path")
+        error("'junit-path' and 'sarif-path' name the same file; give each its own path")
         return 1
     # The CLI writes these files only after an audit completes. Without this,
     # a connection failure would leave an earlier step's file in place and an
@@ -532,12 +592,12 @@ def main() -> int:
         try:
             Path(path).unlink(missing_ok=True)
         except OSError as e:
-            print(f"::error::'{name}' {path} cannot be replaced: {e}")
+            error(f"'{name}' {path} cannot be replaced: {e}")
             return 1
     code, stdout, stderr = run_audit(target, version, extra_args, sarif_path, junit_path, fail_on)
 
     if not stdout.strip() or (code != 0 and code not in CLI_GATE_EXIT_CODES):
-        print(f"::error::mcpscore could not audit {target} (exit {code})")
+        error(f"mcpscore could not audit {target} (exit {code})")
         # Only the tokens this action injected: a stray `--sariffoo` in `args`
         # is the CLI's own usage error, not a version problem.
         requirements = {
@@ -547,14 +607,14 @@ def main() -> int:
         }
         for flag in unrecognized_flags(stderr, input_flags(sarif_path, junit_path, fail_on)):
             name, minimum = requirements[flag]
-            print(f"::error::'{name}' needs mcpscore {minimum} or later; set `version` to it or leave it empty")
+            error(f"'{name}' needs mcpscore {minimum} or later; set `version` to it or leave it empty")
         sys.stderr.write(stderr)
         return 1
 
     try:
         report = json.loads(stdout)
     except json.JSONDecodeError:
-        print("::error::mcpscore did not emit a valid JSON report")
+        error("mcpscore did not emit a valid JSON report")
         sys.stderr.write(stdout)
         return 1
 
@@ -566,13 +626,16 @@ def main() -> int:
         post_or_update_comment(report, env("github-token"))
 
     pct = percentage(report["score"], report["max_score"])
-    print(f"mcpscore: {report['score']}/{report['max_score']} ({pct}%), era {report.get('spec', {}).get('era')}")
+    # Only a plain word reaches the log: the runner also reads "##[command]" anywhere in a line.
+    era = report.get("spec", {}).get("era")
+    era = era if isinstance(era, str) and _WORD_RE.fullmatch(era) else "unknown"
+    print(f"mcpscore: {report['score']}/{report['max_score']} ({pct}%), era {era}")
 
     failures = evaluate_gate(report, env("min-score"), env("min-readiness")) + cli_gate_failures(
         report, code, fail_on, stderr
     )
     for reason in failures:
-        print(f"::error::{reason}")
+        error(reason)
     return 1 if failures else 0
 
 
