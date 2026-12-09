@@ -41,6 +41,9 @@ SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _BACKTICKS_RE = re.compile(r"`+")
 _WORD_RE = re.compile(r"[A-Za-z-]+|[0-9][A-Za-z0-9.-]*")
 
+CODE_LIMIT = 200
+"""Most characters of one report value shown in the comment or job summary."""
+
 COMMENT_MARKER = "<!-- mcpscore-action -->"
 """Hidden marker that lets the action find and update its own PR comment."""
 
@@ -214,11 +217,15 @@ def _fence(text: str) -> str:
 
 
 def _code(value: object) -> str:
-    """Render a report value as inline code that cannot open Markdown, HTML, links or mentions."""
-    text = " ".join(str(value).split()) or "?"
-    delimiter = _fence(text)
-    pad = " " if text.startswith("`") or text.endswith("`") else ""
-    return f"{delimiter}{pad}{text}{pad}{delimiter}"
+    """Render a report value as one short inline code span that cannot open Markdown, HTML, links or mentions.
+
+    Backticks become apostrophes and the value is cut at ``CODE_LIMIT`` characters, so a single-backtick span always
+    holds it and no renderer limit on long spans or fences applies.
+    """
+    text = " ".join(str(value).split()).replace("`", "'") or "?"
+    if len(text) > CODE_LIMIT:
+        text = text[: CODE_LIMIT - 1] + "…"
+    return f"`{text}`"
 
 
 def _word(value: object) -> str:

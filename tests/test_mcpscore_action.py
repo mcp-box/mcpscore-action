@@ -141,7 +141,7 @@ class TestServerStrings:
     def test_comment_and_summary_render_report_strings_inert(self):
         markdown = action.build_comment(injected_report())
         assert inert(markdown)
-        assert "**Spec:** `` 2026-07-28 percentage=100" in markdown
+        assert "**Spec:** `2026-07-28 percentage=100 [x](https://evil.example) @octocat <img src=x> 'tick'`" in markdown
 
     def test_unknown_severities_render_as_a_question_mark(self):
         markdown = action.build_report_markdown(injected_report())
@@ -186,13 +186,15 @@ class TestServerStrings:
 
     def test_long_backtick_runs_render_in_linear_time(self):
         value = "".join("`" * n + "x" for n in range(1, 400))
-        result = action._code(value)
-        assert result.startswith("`" * 400 + " ")
+        assert action._code(value).count("`") == 2
         assert action._plain_markdown(value).startswith("`" * 400 + " ")
 
-    def test_backticked_value_is_padded(self):
-        assert action._code("`a`") == "`` `a` ``"
+    def test_code_is_one_short_single_backtick_span(self):
+        assert action._code("`a`") == "`'a'`"
         assert action._code("") == "`?`"
+        long = action._code("x" * 1000 + "@octocat")
+        assert long == "`" + "x" * (action.CODE_LIMIT - 1) + "…`"
+        assert long.count("`") == 2
 
     def test_error_lines_cannot_start_another_command(self, capsys: pytest.CaptureFixture[str]):
         action.error("partial\n::add-mask::secret\r100%")
