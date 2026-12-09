@@ -38,6 +38,7 @@ SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 
 # Letters and hyphens ("dual-era"), or a token that starts with a digit ("2026-07-28", "1.35.0"): GitHub
 # autolinks neither ("www.x" and "x.com" both are), and neither holds Markdown.
+_BACKTICKS_RE = re.compile(r"`+")
 _WORD_RE = re.compile(r"[A-Za-z-]+|[0-9][A-Za-z0-9.-]*")
 
 COMMENT_MARKER = "<!-- mcpscore-action -->"
@@ -203,18 +204,19 @@ def _severity_table(report: dict) -> str:
 def _plain_markdown(value: str) -> str:
     """Render report text literally without active Markdown, HTML or mentions."""
     text = " ".join(value.split())
-    delimiter = "`"
-    while delimiter in text:
-        delimiter += "`"
+    delimiter = _fence(text)
     return delimiter + " " + text + " " + delimiter
+
+
+def _fence(text: str) -> str:
+    """A backtick run one longer than the longest in *text*, found in one pass."""
+    return "`" * (max((len(run) for run in _BACKTICKS_RE.findall(text)), default=0) + 1)
 
 
 def _code(value: object) -> str:
     """Render a report value as inline code that cannot open Markdown, HTML, links or mentions."""
     text = " ".join(str(value).split()) or "?"
-    delimiter = "`"
-    while delimiter in text:
-        delimiter += "`"
+    delimiter = _fence(text)
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{delimiter}{pad}{text}{pad}{delimiter}"
 

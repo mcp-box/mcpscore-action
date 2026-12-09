@@ -184,6 +184,12 @@ class TestServerStrings:
         assert "##[" not in out
         assert "mcpscore: 88/97 (91%), era unknown" in out
 
+    def test_long_backtick_runs_render_in_linear_time(self):
+        value = "".join("`" * n + "x" for n in range(1, 400))
+        result = action._code(value)
+        assert result.startswith("`" * 400 + " ")
+        assert action._plain_markdown(value).startswith("`" * 400 + " ")
+
     def test_backticked_value_is_padded(self):
         assert action._code("`a`") == "`` `a` ``"
         assert action._code("") == "`?`"
