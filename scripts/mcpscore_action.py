@@ -36,7 +36,9 @@ FAIL_ON_MIN_VERSION = "1.35.0"
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 """mcpscore's rule severities, most severe first."""
 
-_WORD_RE = re.compile(r"[A-Za-z0-9.-]+")
+# Letters and hyphens ("dual-era"), or a token that starts with a digit ("2026-07-28", "1.35.0"): GitHub
+# autolinks neither ("www.x" and "x.com" both are), and neither holds Markdown.
+_WORD_RE = re.compile(r"[A-Za-z-]+|[0-9][A-Za-z0-9.-]*")
 
 COMMENT_MARKER = "<!-- mcpscore-action -->"
 """Hidden marker that lets the action find and update its own PR comment."""
@@ -218,7 +220,7 @@ def _code(value: object) -> str:
 
 
 def _word(value: object) -> str:
-    """A version or era as plain text when it is letters, digits, dots and hyphens only, else as inline code."""
+    """A version or era as plain text when it cannot render as a link or Markdown, else as inline code."""
     text = str(value)
     return text if _WORD_RE.fullmatch(text) else _code(text)
 

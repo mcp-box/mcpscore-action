@@ -151,6 +151,16 @@ class TestServerStrings:
         assert "**Spec:** 2025-11-25 (legacy)" in markdown
         assert "mcpscore 0.8.0 ·" in markdown
 
+    @pytest.mark.parametrize("value", ["www.evil.example", "evil.example", "WWW.evil.example", "a.b-c"])
+    def test_autolink_shaped_versions_render_as_code(self, value: str):
+        report = make_report()
+        report["spec"]["negotiated_version"] = value
+        assert f"**Spec:** `{value}` (legacy)" in action.build_report_markdown(report)
+
+    @pytest.mark.parametrize("value", ["2026-07-28", "1.35.0", "1.35.0rc1", "dual-era", "unknown"])
+    def test_word_keeps_plain_tokens_plain(self, value: str):
+        assert action._word(value) == value
+
     def test_backticked_value_is_padded(self):
         assert action._code("`a`") == "`` `a` ``"
         assert action._code("") == "`?`"
