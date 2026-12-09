@@ -960,3 +960,42 @@ class TestBlockingFailures:
             report["blocking_failures"] = value
 
         assert "Blocking failures" not in action.build_report_markdown(report)
+
+
+ACTION_YML = Path(__file__).parent.parent / "action.yml"
+
+
+def step_env(name: str) -> str:
+    """The value action.yml's audit step sets for environment variable *name*."""
+    prefix = f"{name}:"
+    values = [
+        line.strip().removeprefix(prefix).strip()
+        for line in ACTION_YML.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(prefix)
+    ]
+    assert len(values) == 1, values
+    return values[0]
+
+
+def evaluate_token_expression(expression: str, comment: str, token: str) -> str:
+    """Evaluate the token expression the way the runner does for this one shape (case-insensitive ==)."""
+    inner = expression.removeprefix("${{").removesuffix("}}").strip()
+    if inner == "inputs.github-token":
+        return token
+    assert inner == "inputs.comment == 'true' && inputs.github-token || ''", inner
+    return token if comment.lower() == "true" and token else ""
+
+
+class TestTokenScope:
+    @pytest.mark.parametrize("comment", ["false", "False", "no", ""])
+    def test_no_token_reaches_the_audit_step_without_commenting(self, comment: str):
+        assert evaluate_token_expression(step_env("INPUT_GITHUB_TOKEN"), comment, "ghs_example") == ""
+
+    @pytest.mark.parametrize("comment", ["true", "TRUE"])
+    def test_the_token_reaches_the_step_when_commenting(self, comment: str):
+        assert evaluate_token_expression(step_env("INPUT_GITHUB_TOKEN"), comment, "ghs_example") == "ghs_example"
+
+    def test_the_comment_input_defaults_to_true(self):
+        text = ACTION_YML.read_text(encoding="utf-8")
+        assert '  comment:\n    description: "Post/update a report comment on the pull request (true/false)."\n' in text
+        assert text.split("  comment:", 1)[1].split("\n  args:", 1)[0].rstrip().endswith('default: "true"')

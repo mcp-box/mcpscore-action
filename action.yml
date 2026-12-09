@@ -100,4 +100,5 @@ runs:
         INPUT_REPORT_PATH: ${{ inputs.report-path }}
         INPUT_SARIF_PATH: ${{ inputs.sarif-path }}
         INPUT_JUNIT_PATH: ${{ inputs.junit-path }}
-        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        # Only when commenting: this step runs the audited server, which may be code from the pull request.
+        INPUT_GITHUB_TOKEN: ${{ inputs.comment == 'true' && inputs.github-token || '' }}
