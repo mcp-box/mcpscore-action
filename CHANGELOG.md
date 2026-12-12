@@ -18,6 +18,13 @@ release in the 1.x line moves; `@v1.4.0` pins one release.
   examples now pin actions to commit SHAs, check out with
   `persist-credentials: false`, set `timeout-minutes` and say to run pull
   request code on GitHub-hosted runners only.
+- **Report strings can no longer add outputs or live Markdown.** Every
+  output is written to `GITHUB_OUTPUT` in the delimiter form, so a line break
+  in a value (a server's protocol version, say) cannot add a second key such
+  as `percentage`. Report text in the PR comment and job summary (target,
+  versions, rule ids, config source) renders as inline code, so it cannot
+  carry links, images, HTML or mentions. Error lines escape line breaks.
+  Output names and values are unchanged for well-formed reports.
 
 ## [1.4.0] - 2026-12-05
 
