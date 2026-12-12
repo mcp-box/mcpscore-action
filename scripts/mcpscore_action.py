@@ -40,6 +40,8 @@ SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 # autolinks neither ("www.x" and "x.com" both are), and neither holds Markdown.
 _BACKTICKS_RE = re.compile(r"`+")
 _WORD_RE = re.compile(r"[A-Za-z-]+|[0-9][A-Za-z0-9.-]*")
+# Seven or more hex characters in a row, which GitHub can autolink as a commit hash.
+_HASH_RE = re.compile(r"[0-9A-Fa-f]{7,}")
 
 CODE_LIMIT = 200
 """Most characters of one report value shown in the comment or job summary."""
@@ -231,7 +233,7 @@ def _code(value: object) -> str:
 def _word(value: object) -> str:
     """A version or era as plain text when it cannot render as a link or Markdown, else as inline code."""
     text = str(value)
-    return text if _WORD_RE.fullmatch(text) else _code(text)
+    return text if _WORD_RE.fullmatch(text) and not _HASH_RE.search(text) else _code(text)
 
 
 def _severity(value: object) -> str:

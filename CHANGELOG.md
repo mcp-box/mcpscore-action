@@ -25,6 +25,9 @@ release in the 1.x line moves; `@v1.4.0` pins one release.
   versions, rule ids, config source) renders as inline code, so it cannot
   carry links, images, HTML or mentions. Error lines escape line breaks.
   Output names and values are unchanged for well-formed reports.
+- A version with seven or more hex characters in a row (`1234567`,
+  `deadbeef`) renders as inline code in the PR comment and job summary, so
+  GitHub cannot autolink it as a commit.
 
 ## [1.4.0] - 2026-12-05
 
