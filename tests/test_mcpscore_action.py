@@ -153,7 +153,19 @@ class TestServerStrings:
         assert "**Spec:** 2025-11-25 (legacy)" in markdown
         assert "mcpscore 0.8.0 ·" in markdown
 
-    @pytest.mark.parametrize("value", ["www.evil.example", "evil.example", "WWW.evil.example", "a.b-c"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "www.evil.example",
+            "evil.example",
+            "WWW.evil.example",
+            "a.b-c",
+            "1234567",
+            "0a1b2c3d4e5f",
+            "deadbeef",
+            "1.0-abcdef0",
+        ],
+    )
     def test_autolink_shaped_versions_render_as_code(self, value: str):
         report = make_report()
         report["spec"]["negotiated_version"] = value
