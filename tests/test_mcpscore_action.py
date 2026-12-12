@@ -960,3 +960,71 @@ class TestBlockingFailures:
             report["blocking_failures"] = value
 
         assert "Blocking failures" not in action.build_report_markdown(report)
+
+
+ACTION_YML = Path(__file__).parent.parent / "action.yml"
+
+
+def step_env(name: str) -> str:
+    """The value action.yml's audit step sets for environment variable *name*."""
+    prefix = f"{name}:"
+    values = [
+        line.strip().removeprefix(prefix).strip()
+        for line in ACTION_YML.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(prefix)
+    ]
+    assert len(values) == 1, values
+    return values[0]
+
+
+def comment_output(comment: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run the options step as action.yml does and return its ``comment`` output."""
+    out = tmp_path / "options.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("INPUT_COMMENT", comment)
+    assert action.write_comment_output() == 0
+    key, value = out.read_text(encoding="utf-8").strip().split("=", 1)
+    assert key == "comment"
+    return value
+
+
+def evaluate_token_expression(expression: str, comment_output: str, token: str) -> str:
+    """Evaluate the token expression the way the runner does for this one shape (case-insensitive ==)."""
+    inner = expression.removeprefix("${{").removesuffix("}}").strip()
+    if inner == "inputs.github-token":
+        return token
+    assert inner == "steps.options.outputs.comment == 'true' && inputs.github-token || ''", inner
+    return token if comment_output.lower() == "true" and token else ""
+
+
+class TestTokenScope:
+    @pytest.mark.parametrize("comment", ["false", "False", "no", "", " false "])
+    def test_no_token_reaches_the_audit_step_without_commenting(
+        self, comment: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        output = comment_output(comment, tmp_path, monkeypatch)
+        assert evaluate_token_expression(step_env("INPUT_GITHUB_TOKEN"), output, "ghs_example") == ""
+        assert not action.comment_enabled()
+
+    @pytest.mark.parametrize("comment", ["true", "TRUE", " true ", "true\n"])
+    def test_the_token_reaches_the_step_when_commenting(
+        self, comment: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        output = comment_output(comment, tmp_path, monkeypatch)
+        assert evaluate_token_expression(step_env("INPUT_GITHUB_TOKEN"), output, "ghs_example") == "ghs_example"
+        assert action.comment_enabled()
+
+    def test_the_options_step_runs_before_the_audit_without_the_token(self):
+        text = ACTION_YML.read_text(encoding="utf-8")
+        options = text.index("id: options")
+        assert options < text.index("id: audit")
+        assert "github-token" not in text[options : text.index("- name: Audit with mcpscore")]
+
+    def test_comment_output_needs_github_output(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+        assert action.write_comment_output() == 1
+
+    def test_the_comment_input_defaults_to_true(self):
+        text = ACTION_YML.read_text(encoding="utf-8")
+        assert '  comment:\n    description: "Post/update a report comment on the pull request (true/false)."\n' in text
+        assert text.split("  comment:", 1)[1].split("\n  args:", 1)[0].rstrip().endswith('default: "true"')

@@ -9,6 +9,16 @@ release in the 1.x line moves; `@v1.4.0` pins one release.
 
 ## [Unreleased]
 
+### Security
+
+- **The comment token stays out of the audit step unless the action
+  comments.** With `comment: false`, the step that runs the audited server
+  (code from the pull request, for a local target) no longer has
+  `github-token` in its environment. The README's local-server and smoke
+  examples now pin actions to commit SHAs, check out with
+  `persist-credentials: false`, set `timeout-minutes` and say to run pull
+  request code on GitHub-hosted runners only.
+
 ## [1.4.0] - 2026-12-05
 
 ### Added
