@@ -11,6 +11,13 @@ release in the 1.x line moves; `@v1.4.0` pins one release.
 
 ### Security
 
+- **The comment token stays out of the audit step unless the action
+  comments.** With `comment: false`, the step that runs the audited server
+  (code from the pull request, for a local target) no longer has
+  `github-token` in its environment. The README's local-server and smoke
+  examples now pin actions to commit SHAs, check out with
+  `persist-credentials: false`, set `timeout-minutes` and say to run pull
+  request code on GitHub-hosted runners only.
 - **Report strings can no longer add outputs or live Markdown.** Every
   output is written to `GITHUB_OUTPUT` in the delimiter form, so a line break
   in a value (a server's protocol version, say) cannot add a second key such

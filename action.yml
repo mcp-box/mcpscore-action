@@ -82,6 +82,12 @@ runs:
   steps:
     - name: Install uv
       uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+    - name: Read the comment input
+      id: options
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/scripts/mcpscore_action.py" --comment-output
+      env:
+        INPUT_COMMENT: ${{ inputs.comment }}
     - name: Audit with mcpscore
       id: audit
       shell: bash
@@ -100,4 +106,5 @@ runs:
         INPUT_REPORT_PATH: ${{ inputs.report-path }}
         INPUT_SARIF_PATH: ${{ inputs.sarif-path }}
         INPUT_JUNIT_PATH: ${{ inputs.junit-path }}
-        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        # Only when commenting: this step runs the audited server, which may be code from the pull request.
+        INPUT_GITHUB_TOKEN: ${{ steps.options.outputs.comment == 'true' && inputs.github-token || '' }}

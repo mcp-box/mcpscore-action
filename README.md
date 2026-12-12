@@ -72,17 +72,24 @@ target that the pull request cannot change.
 ```yaml
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # GitHub-hosted: a fresh VM per job
+    timeout-minutes: 15
     permissions:
       contents: read         # for actions/checkout; no write scope in a job that runs PR code
     steps:
-      - uses: actions/checkout@v7
-      - uses: mcp-box/mcpscore-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # keep the checkout token out of .git/config
+      - uses: mcp-box/mcpscore-action@fe1ad730b9fecdacb9dfcfe7a9fac00ae98d9d74  # v1.4.0
         with:
           target: ./server.py
           min-score: 85
           comment: false     # read the job summary instead
+          github-token: ""   # needed before v1.4.1, which passes no token when comment is false
 ```
+
+Run pull-request code on GitHub-hosted runners only, never on a persistent
+self-hosted runner, where it can leave something behind for the next job.
 
 ### An auth-gated server
 
@@ -172,13 +179,16 @@ after the report and comment are published. Use it on your own development
 and CI servers only. See [smoke mode](https://docs.mcpscore.dev/smoke-mode).
 
 ```yaml
-- uses: actions/checkout@v7   # same job shape as the local server above
-- uses: mcp-box/mcpscore-action@v1
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, job shaped as above
+  with:
+    persist-credentials: false
+- uses: mcp-box/mcpscore-action@fe1ad730b9fecdacb9dfcfe7a9fac00ae98d9d74  # v1.4.0
   with:
     target: ./server.py
     min-score: 80
     args: --smoke
     comment: false
+    github-token: ""   # needed before v1.4.1
 ```
 
 ```text
