@@ -80,12 +80,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false   # keep the checkout token out of .git/config
-      - uses: mcp-box/mcpscore-action@fe1ad730b9fecdacb9dfcfe7a9fac00ae98d9d74  # v1.4.0
+      - uses: mcp-box/mcpscore-action@9a7c6cca9731636cfe8fe896257e474c7db68590  # v1.4.1
         with:
           target: ./server.py
           min-score: 85
           comment: false     # read the job summary instead
-          github-token: ""   # needed before v1.4.1, which passes no token when comment is false
 ```
 
 Run pull-request code on GitHub-hosted runners only, never on a persistent
@@ -182,13 +181,12 @@ and CI servers only. See [smoke mode](https://docs.mcpscore.dev/smoke-mode).
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, job shaped as above
   with:
     persist-credentials: false
-- uses: mcp-box/mcpscore-action@fe1ad730b9fecdacb9dfcfe7a9fac00ae98d9d74  # v1.4.0
+- uses: mcp-box/mcpscore-action@9a7c6cca9731636cfe8fe896257e474c7db68590  # v1.4.1
   with:
     target: ./server.py
     min-score: 80
     args: --smoke
     comment: false
-    github-token: ""   # needed before v1.4.1
 ```
 
 ```text
@@ -294,10 +292,10 @@ Check the readiness line of a run before choosing the threshold.
 a commit and `version` to a mcpscore release:
 
 ```yaml
-- uses: mcp-box/mcpscore-action@<commit-sha>  # v1.4.0
+- uses: mcp-box/mcpscore-action@<commit-sha>  # v1.4.1
   with:
     target: https://your-server.example/mcp
-    version: "1.35.0"
+    version: "1.36.0"
     min-score: 80
 ```
 
@@ -311,7 +309,7 @@ a commit and `version` to a mcpscore release:
 | `fail-on`       | no gate                | Fail the job when any failed rule counted in the score is at or above this severity: `critical`, `high`, `medium` or `low`. Needs mcpscore 1.35.0 or later. Do not also pass `--fail-on` through `args` |
 | `comment`       | `true`                 | Post or update the report comment on the pull request                                                                                                                                                |
 | `args`          | —                      | Extra arguments passed to the mcpscore CLI, split on whitespace. Write each as one token, for example `--header=X-Api-Key:$KEY`                                                                      |
-| `version`       | latest                 | mcpscore release to run, for example `1.35.0`                                                                                                                                                        |
+| `version`       | latest                 | mcpscore release to run, for example `1.36.0`                                                                                                                                                        |
 | `report-path`   | `mcpscore-report.json` | Where the JSON report is written                                                                                                                                                                     |
 | `sarif-path`    | off                    | Also write the failed rules as SARIF 2.1.0 here, for `github/codeql-action/upload-sarif`. Needs mcpscore 1.14.0 or later. Its own file, not `report-path`; do not also pass `--sarif` through `args` |
 | `junit-path`    | off                    | Also write the audit as JUnit XML here, one test case per rule. Needs mcpscore 1.35.0 or later. Its own file, not `report-path` or `sarif-path`; do not also pass `--junit` through `args`             |
